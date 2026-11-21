@@ -57,3 +57,14 @@ __pycache__/
 !.gitattributes
 !.github/workflows/
 !.github/workflows/*
+
+!bot/
+!bot/src/
+!bot/src/*.js
+!bot/test/
+!bot/test/*.js
+!bot/package.json
+!bot/wrangler.template.toml
+bot/node_modules/
+bot/.npm-cache/
+bot/wrangler.generated.toml

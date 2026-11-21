@@ -1,0 +1,14 @@
+name = "snipx-bot"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "__KV_ID__"
+
+[vars]
+GEMINI_MODELS = "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite"
+IG_API_VERSION = "v26.0"
+
+[triggers]
+crons = ["*/5 * * * *"]
