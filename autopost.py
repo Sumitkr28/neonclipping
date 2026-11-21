@@ -4,6 +4,7 @@ Pure core: config, state, candidate selection, slot maths, captions, lock.
 Importing this module has no side effects.
 """
 import copy
+import dataclasses
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 import httplib2
 
+import autopost_gemini
 import autopost_instagram
 import autopost_youtube
 
@@ -61,6 +63,8 @@ DEFAULT_CONFIG = {
     "make": {"count": 8, "min_len": 30, "max_len": 60, "mode": "deep",
              "caption_style": "gta", "language": "en", "moment_profile": "balanced"},
     "neon_url": "http://127.0.0.1:8770",
+    "gemini_models": autopost_gemini.MODELS_DEFAULT,
+    "gemini_enabled": True,
 }
 
 
@@ -102,7 +106,8 @@ def load_config(home: Path = HOME) -> dict:
 def _empty_state() -> dict:
     return {"jobs": {}, "posts": {}, "skipped": {}, "youtube_slots": {},
             "instagram_queue": [], "instagram_day_count": {},
-            "instagram_last_slot": None, "youtube_paused": None}
+            "instagram_last_slot": None, "youtube_paused": None,
+            "titles": {}, "titles_retry_at": {}}
 
 
 def load_state(home: Path = HOME) -> dict:
@@ -191,7 +196,15 @@ def _posted_clips(state: dict) -> list[Clip]:
             for cid, p in state["posts"].items() if "job" in p]
 
 
-def candidates(state: dict, config: dict, data: Path = DATA) -> tuple[list[Clip], dict[str, str]]:
+def titles_on(config: dict, home: Path | None, gemini=autopost_gemini) -> bool:
+    """Gemini writes the titles: enabled and a key exists. `home` None means "not asked", so off."""
+    return bool(home is not None and config.get("gemini_enabled", True) and gemini.load_key(home))
+
+
+def candidates(state: dict, config: dict, data: Path = DATA,
+               home: Path | None = None) -> tuple[list[Clip], dict[str, str]]:
+    gem = titles_on(config, home)
+    titles = state.get("titles", {})
     posted = _posted_clips(state)
     skipped: dict[str, str] = {}
     eligible: list[Clip] = []
@@ -203,6 +216,14 @@ def candidates(state: dict, config: dict, data: Path = DATA) -> tuple[list[Clip]
                 continue
             if any(overlaps(c, p) for p in posted):
                 continue
+            if gem and c.ai:
+                t = titles.get(c.id)
+                if t is None:
+                    continue  # Gemini has not written it yet: wait, do not skip
+                if "invalid" in t:
+                    skipped[c.id] = f"no good title from Gemini: {t['invalid']}"
+                    continue
+                c = dataclasses.replace(c, title=t["title"], hook=t["hook"])
             if not has_ai_writing(c):
                 skipped[c.id] = "no AI title/hook"
             elif not (data / f"{c.id}.mp4").exists():
@@ -305,11 +326,18 @@ def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | N
     return slot
 
 
-def files_to_keep(state: dict, config: dict, data: Path = DATA) -> set[str]:
+def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | None = None) -> set[str]:
     keep: set[str] = set()
-    eligible, _ = candidates(state, config, data)
+    eligible, _ = candidates(state, config, data, home)
     for c in eligible:
         keep.update({f"{c.id}.mp4", f"{c.id}.json", f"{c.job}.state.json"})
+    if titles_on(config, home):  # clips still waiting for Gemini must survive clean.ps1 too
+        for job_id, job in state["jobs"].items():
+            if job.get("approved"):
+                for c in job_clips(job_id, data):
+                    if (c.ai and c.id not in state.get("titles", {}) and c.id not in state["posts"]
+                            and c.id not in state["skipped"]):
+                        keep.update({f"{c.id}.mp4", f"{c.id}.json", f"{job_id}.state.json"})
     for job_id, job in state["jobs"].items():  # a job awaiting review must survive clean.ps1
         if not job.get("approved"):
             keep.add(f"{job_id}.state.json")
@@ -508,17 +536,88 @@ def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
         _write_json_atomic(home / "config.json", config)
 
 
+TITLE_MAX, HOOK_MAX, TITLES_RETRY = 70, 90, timedelta(minutes=60)
+TITLES_BUDGET = 150  # seconds: after this, no new Gemini request is started this run
+
+
+def _spoken(clip_id: str, data: Path) -> str:
+    try:
+        words = json.loads((data / f"{clip_id}.json").read_text(encoding="utf-8"))["settings"]["words"]
+        return " ".join(w["text"] for w in words)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def _check_title(title: str, hook: str, taken: set[str]) -> tuple[str, str] | str:
+    """(clean title, clean hook), or the reason it was rejected."""
+    title, hook = _plain(title).strip(), _plain(hook).strip()
+    if not title or not hook:
+        return "blank title or hook"
+    if len(title) > TITLE_MAX or len(hook) > HOOK_MAX:
+        return "title or hook too long"
+    n = norm_title(title)
+    if n in COPIED_NORMS or ACTIVITY_TITLE.match(title):
+        return "generic title"
+    if n in taken:
+        return "duplicate title"
+    return title, hook
+
+
+def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
+                  now: datetime | None = None, gemini=autopost_gemini, budget: float = TITLES_BUDGET,
+                  clock=time.monotonic) -> list[str]:
+    """One Gemini request per job whose clips lack titles. Returns log lines."""
+    if not titles_on(config, home, gemini):
+        return []
+    now = now or datetime.now(UTC)
+    titles = state.setdefault("titles", {})
+    retry = state.setdefault("titles_retry_at", {})
+    lines: list[str] = []
+    started = clock()
+    for job_id, job in state["jobs"].items():
+        todo = [c for c in job_clips(job_id, data) if c.ai and c.id not in titles
+                and c.id not in state["posts"] and c.id not in state["skipped"]]
+        if not todo or (job_id in retry and _parse(retry[job_id]) > now):
+            continue
+        if clock() - started >= budget:  # remaining jobs wait for the next run, no backoff
+            lines.append("Gemini time budget spent: remaining jobs wait for the next run")
+            break
+        try:
+            got, model = gemini.write_titles(
+                home, job.get("title", ""), [(c.id, _spoken(c.id, data)) for c in todo],
+                config["gemini_models"], banned=list(COPIED_TITLES))
+        except Exception as e:  # GeminiError, or anything odd: never let titling stop posting
+            retry[job_id] = _iso(now + TITLES_RETRY)
+            lines.append(f"Gemini titles for job {job_id} failed, retrying in 60 minutes: {e}")
+            continue
+        retry.pop(job_id, None)
+        taken = {norm_title(p.get("title") or "") for p in state["posts"].values()}
+        taken |= {norm_title(t["title"]) for t in titles.values() if "title" in t}
+        taken.discard("")
+        for c in todo:
+            r = got.get(c.id)
+            r = _check_title(r["title"], r["hook"], taken) if r else "Gemini returned nothing for this clip"
+            if isinstance(r, str):
+                titles[c.id] = {"invalid": r}
+                lines.append(f"Gemini title rejected for {c.id}: {r}")
+            else:
+                titles[c.id] = {"title": r[0], "hook": r[1], "model": model}
+                taken.add(norm_title(r[0]))
+                lines.append(f"Gemini ({model}) titled {c.id}: {r[0]}")
+    return lines
+
+
 def _when(slot: datetime) -> str:
     return (f"IST {slot.astimezone(IST):%Y-%m-%d %H:%M} "
             f"(ET {slot.astimezone(ET):%Y-%m-%d %H:%M})")
 
 
 def preview(job: str, state: dict, config: dict, now: datetime | None = None,
-            data: Path = DATA) -> str:
+            data: Path = DATA, home: Path | None = None) -> str:
     now = now or datetime.now(UTC)
     sim = copy.deepcopy(state)
     sim["jobs"][job]["approved"] = True
-    clips, skipped = candidates(sim, config, data)
+    clips, skipped = candidates(sim, config, data, home)
     plan = {c.id: s for s, c in plan_youtube(sim, config, clips, now)}
     counts = dict(sim["instagram_day_count"])
     channel = sim["jobs"][job].get("channel", "")
@@ -542,6 +641,9 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
     for cid, why in {**sim["skipped"], **skipped}.items():
         if cid in ids:
             lines.append(f"SKIPPED {cid}: {why}")
+    if titles_on(config, home):
+        lines += [f"WAITING for Gemini title: {cid}" for cid in ids
+                  if cid not in sim.get("titles", {}) and cid not in sim["posts"] and cid not in sim["skipped"]]
     return "\n".join(lines) or "No clips yet (is the job still running?)"
 
 
@@ -692,7 +794,7 @@ def _append_log(home: Path, lines: list[str], now: datetime) -> None:
 
 
 def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopost_instagram,
-        home: Path = HOME, data: Path = DATA) -> list[str]:
+        home: Path = HOME, data: Path = DATA, gemini=autopost_gemini) -> list[str]:
     now = now or datetime.now(UTC)
     if not acquire_lock(home):
         _append_log(home, ["another run is active"], now)
@@ -718,7 +820,11 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             except Exception as e:
                 log(f"Instagram token refresh failed: {e!r}")
         state["last_run"] = _iso(now)
-        clips, skipped = candidates(state, config, data)
+        try:
+            lines.extend(ensure_titles(state, config, data, home, now, gemini))
+        except Exception as e:
+            log(f"Gemini titles step failed: {e!r}")
+        clips, skipped = candidates(state, config, data, home)
         # "below min score" is recomputed every run, so lowering min_score brings clips back
         skipped = {k: v for k, v in skipped.items() if v != "below min score"}
         state["skipped"].update(skipped)
@@ -750,7 +856,8 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             _append_log(home, lines, now)
 
 
-def status_text(state: dict, home: Path = HOME, now: datetime | None = None) -> str:
+def status_text(state: dict, home: Path = HOME, now: datetime | None = None,
+                data: Path | None = None, config: dict | None = None) -> str:
     now = now or datetime.now(UTC)
     out = []
     last = state.get("last_run")
@@ -767,6 +874,16 @@ def status_text(state: dict, home: Path = HOME, now: datetime | None = None) -> 
     out.append(f"YouTube: {'connected' if yt_ok else 'NOT connected'}; paused: {state['youtube_paused'] or 'no'}")
     out.append("Instagram: " + ("config damaged" if ig is None else
                                 "connected" if ig.get("access_token") else "NOT connected"))
+    if autopost_gemini.load_key(home):
+        waiting = 0
+        for jid in state["jobs"] if data is not None else ():
+            waiting += sum(1 for c in job_clips(jid, data) if c.ai and c.id not in state.get("titles", {})
+                           and c.id not in state["posts"] and c.id not in state["skipped"])
+        off = config is not None and not config.get("gemini_enabled", True)
+        out.append("Gemini: " + ("connected but disabled" if off else
+                                 f"connected; {waiting} clip{'s' * (waiting != 1)} waiting for titles"))
+    else:
+        out.append("Gemini: NOT connected (optional: save a key in gemini_key.txt)")
     out.append("Jobs:")
     out += [f"  {j} {'approved' if v.get('approved') else 'WAITING FOR APPROVAL'}  {v.get('title', '')}"
             for j, v in state["jobs"].items()] or ["  none"]
@@ -815,6 +932,14 @@ def _mutate_state(home: Path, fn, tries: int = 300, sleep=time.sleep) -> None:
         save_state(state, home)
     finally:
         release_lock(home)
+
+
+def _cmd_preview(job: str, home: Path = HOME, data: Path = DATA, gemini=autopost_gemini) -> str:
+    """Titles are written once and stored, so run posts exactly what was previewed."""
+    notes: list[str] = []
+    _mutate_state(home, lambda s, c: notes.extend(ensure_titles(s, c, data, home, gemini=gemini)))
+    config, state = _load_all(home)
+    return "\n".join(notes + [preview(job, state, config, data=data, home=home)])
 
 
 def _cmd_add(url: str) -> None:
@@ -887,15 +1012,15 @@ def _dispatch(cmd: str, args: list[str]) -> int:
         _mutate_state(HOME, lambda s, c: s.update(youtube_paused=None))
         print("YouTube resumed.")
     elif cmd == "preview":
-        config, state = _load_all(HOME)
-        print(preview(args[0], state, config))
+        print(_cmd_preview(args[0]))
     elif cmd == "run":
         print("\n".join(run()))
     elif cmd == "status":
-        print(status_text(_load_all(HOME)[1], HOME))
+        config, state = _load_all(HOME)
+        print(status_text(state, HOME, data=DATA, config=config))
     elif cmd == "keep-list":
         config, state = _load_all(HOME)
-        print("\n".join(sorted(files_to_keep(state, config))))
+        print("\n".join(sorted(files_to_keep(state, config, home=HOME))))
     elif cmd == "connect-youtube":
         print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
     elif cmd == "connect-instagram":
