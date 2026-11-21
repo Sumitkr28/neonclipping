@@ -1,0 +1,107 @@
+"""YouTube Data API wrapper for autopost: connect, upload (scheduled private), status."""
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from google.auth.exceptions import RefreshError
+from httplib2 import HttpLib2Error
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
+
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
+          "https://www.googleapis.com/auth/youtube.readonly"]
+RECONNECT_MSG = "Reconnect YouTube: python autopost.py connect-youtube"
+QUOTA_REASONS = {"quotaExceeded", "uploadLimitExceeded"}
+
+
+class QuotaExceeded(Exception):
+    pass
+
+
+class AuthError(Exception):
+    pass
+
+
+def _token_path(home: Path) -> Path:
+    return Path(home) / "youtube_token.json"
+
+
+def _save(home: Path, creds) -> None:
+    _token_path(home).write_text(creds.to_json(), encoding="utf-8")
+
+
+def connect(home: Path) -> str:
+    flow = InstalledAppFlow.from_client_secrets_file(str(Path(home) / "client_secret.json"), SCOPES)
+    creds = flow.run_local_server(port=0)
+    _save(home, creds)
+    svc = build("youtube", "v3", credentials=creds)
+    resp = svc.channels().list(part="snippet", mine=True).execute()
+    return resp["items"][0]["snippet"]["title"]
+
+
+def service(home: Path):
+    path = _token_path(home)
+    if not path.exists():
+        raise AuthError(RECONNECT_MSG)
+    try:
+        creds = Credentials.from_authorized_user_file(str(path), SCOPES)
+        if not creds.valid:
+            if creds.refresh_token:
+                creds.refresh(Request())
+                _save(home, creds)
+            else:
+                raise AuthError(RECONNECT_MSG)
+    except (RefreshError, ValueError, KeyError, json.JSONDecodeError) as e:
+        raise AuthError(RECONNECT_MSG) from e
+    return build("youtube", "v3", credentials=creds)
+
+
+def _reason(err: HttpError) -> str:
+    try:
+        return json.loads(err.content.decode("utf-8"))["error"]["errors"][0]["reason"]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
+def upload(home: Path, path: Path, title: str, description: str, publish_at: datetime,
+           tags: list[str], svc=None) -> str:
+    svc = svc or service(home)
+    publish = publish_at.astimezone(timezone.utc).replace(microsecond=0)
+    body = {
+        "snippet": {"title": title, "description": description, "tags": tags,
+                    "categoryId": "20", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+        "status": {"privacyStatus": "private",
+                   "publishAt": publish.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                   "selfDeclaredMadeForKids": False},
+    }
+    media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=-1, resumable=True)
+    try:
+        req = svc.videos().insert(part="snippet,status", body=body, media_body=media)
+        response, drops = None, 0
+        while response is None:
+            try:
+                _, response = req.next_chunk(num_retries=3)
+            except (OSError, HttpLib2Error):
+                # Connection dropped mid-upload. Calling next_chunk() again on the SAME request asks
+                # the server how much it has, and returns the video if it is complete: no duplicate.
+                drops += 1
+                if drops > 3:
+                    raise
+    except HttpError as e:
+        if _reason(e) in QUOTA_REASONS:
+            raise QuotaExceeded(str(e)) from e
+        raise
+    return response["id"]
+
+
+def read_status(home: Path, video_id: str, svc=None) -> dict:
+    svc = svc or service(home)
+    return svc.videos().list(part="status", id=video_id).execute()["items"][0]["status"]
+
+
+def is_locked(status: dict) -> bool:
+    return "publishAt" not in status or status.get("uploadStatus") in ("rejected", "failed")

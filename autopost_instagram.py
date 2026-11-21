@@ -1,0 +1,154 @@
+"""Instagram Reels wrapper for autopost (stdlib only).
+
+Verified against Meta's docs (2026-11-21): resumable Reels upload "is available
+only for apps that have implemented Facebook Login for Business", and the docs
+list only graph.facebook.com / rupload.facebook.com. So GRAPH is
+graph.facebook.com, NOT graph.instagram.com.
+
+Flow: the user supplies a long-lived Facebook USER token (Graph API Explorer with
+instagram_basic, instagram_content_publish, pages_show_list,
+pages_read_engagement, business_management; extended in the Access Token
+Debugger). connect() looks up /me/accounts, picks the first Page with a linked
+Instagram professional account, and stores that Page's token (which does not
+expire when derived from a long-lived user token) plus the IG user id.
+"""
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+API_VERSION = "v26.0"  # latest per developers.facebook.com/docs/graph-api/changelog/versions
+GRAPH = "https://graph.facebook.com"
+RUPLOAD = "https://rupload.facebook.com/ig-api-upload"
+POLLS, POLL_EVERY = 60, 10
+
+
+class InstagramError(Exception):
+    """`code` is Meta's error code (190 = token invalid), `status` the HTTP status,
+    `network` marks a connection failure. `transient` errors say nothing about the clip."""
+
+    def __init__(self, message, code=None, status=None, network=False):
+        super().__init__(message)
+        self.code, self.status, self.network = code, status, network
+
+    @property
+    def transient(self) -> bool:
+        return self.network or (self.status or 0) >= 500
+
+
+def _default_http(req):
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        code = None
+        try:
+            err = json.loads(raw)["error"]
+            msg, code = err["message"], err.get("code")
+        except (ValueError, KeyError, TypeError):
+            msg = raw[:300]
+        raise InstagramError(f"HTTP {e.code}: {msg}", code=code, status=e.code) from None
+    except urllib.error.URLError as e:
+        raise InstagramError(f"network error: {e.reason}", network=True) from None
+
+
+def _iso(dt):
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _parse(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def load(home: Path) -> dict:
+    p = Path(home) / "instagram.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def save(home: Path, cfg: dict) -> None:
+    p = Path(home) / "instagram.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _call(http, method, url, token=None, form=None, headers=None, data=None):
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+    req = urllib.request.Request(url, data=data, method=method)
+    if token:
+        req.add_header("Authorization", f"OAuth {token}")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    out = json.loads((http or _default_http)(req) or b"{}")
+    if isinstance(out, dict) and "error" in out:
+        raise InstagramError(str(out["error"].get("message", out["error"])),
+                             code=out["error"].get("code"))
+    return out
+
+
+def connect(home: Path, token: str, http=None) -> str:
+    fields = "name,access_token,instagram_business_account{id,username}"
+    q = urllib.parse.urlencode({"fields": fields, "access_token": token})
+    pages = _call(http, "GET", f"{GRAPH}/{API_VERSION}/me/accounts?{q}").get("data", [])
+    for page in pages:
+        acct = page.get("instagram_business_account")
+        if acct:
+            save(home, {"access_token": page["access_token"], "user_token": token,
+                        "user_id": str(acct["id"]), "username": acct["username"],
+                        "page_name": page.get("name", ""),
+                        "obtained_at": _iso(datetime.now(timezone.utc))})
+            return acct["username"]
+    raise InstagramError(
+        "No Instagram professional account is linked to your Facebook Pages. "
+        "Link it in the Instagram app: Settings > Account type and tools, then connect again.")
+
+
+def refresh_if_needed(home: Path, now: datetime, http=None) -> bool:
+    """No-op. A Page token derived from a long-lived user token does not expire
+    under Facebook Login, so there is nothing to refresh. An expired or revoked
+    token surfaces as InstagramError from post_reel and the user reconnects."""
+    return False
+
+
+def post_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep):
+    cfg = load(home)
+    tok, uid = cfg["access_token"], cfg["user_id"]
+    base = f"{GRAPH}/{API_VERSION}"
+    cid = _call(http, "POST", f"{base}/{uid}/media", tok, form={
+        "media_type": "REELS", "upload_type": "resumable", "caption": caption})["id"]
+    body = Path(path).read_bytes()
+    _call(http, "POST", f"{RUPLOAD}/{API_VERSION}/{cid}", tok, data=body,
+          headers={"offset": "0", "file_size": str(len(body))})
+    for _ in range(POLLS):
+        st = _call(http, "GET", f"{base}/{cid}?fields=status_code", tok).get("status_code")
+        if st == "FINISHED":
+            break
+        if st == "ERROR":
+            raise InstagramError(f"Instagram processing failed for container {cid}")
+        sleep(POLL_EVERY)
+    else:
+        raise InstagramError(f"Instagram processing timed out for container {cid}")
+    try:
+        mid = _call(http, "POST", f"{base}/{uid}/media_publish", tok,
+                    form={"creation_id": cid})["id"]
+    except Exception:
+        # The reply may have been lost after Meta published: never post the same reel twice.
+        try:
+            st = _call(http, "GET", f"{base}/{cid}?fields=status_code", tok).get("status_code")
+        except Exception:
+            st = None
+        if st == "PUBLISHED":
+            return cid, ""
+        raise
+    try:  # the reel is already public: a failed permalink lookup must not look like a failed post
+        link = _call(http, "GET", f"{base}/{mid}?fields=permalink", tok)["permalink"]
+    except Exception:
+        link = ""
+    return mid, link

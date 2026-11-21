@@ -1,0 +1,928 @@
+"""Autopost: schedule NeonClipping clips to YouTube and Instagram.
+
+Pure core: config, state, candidate selection, slot maths, captions, lock.
+Importing this module has no side effects.
+"""
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import httplib2
+
+import autopost_instagram
+import autopost_youtube
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("NEONCLIPPING_DATA_DIR", str(ROOT / "data")))
+HOME = DATA / "autopost"
+ET = ZoneInfo("America/New_York")
+IST = ZoneInfo("Asia/Kolkata")
+UTC = timezone.utc
+
+LOCK_STALE_SECONDS = 2 * 3600
+ACTIVITY_TITLE = re.compile(r"^Activity highlight \d+$")
+# Example titles from NeonClipping's smart.py prompt that small local models copy verbatim.
+COPIED_TITLES = ("The keys were in his pocket?!", "Wait, this jet has an ejection seat?!",
+                 "Why removing sound made this cut stronger", "Why removing sound made the cut stronger",
+                 "You wont believe this", "You won't believe this", "Watch till the end",
+                 "Epic gaming moment")
+
+
+def norm_title(t: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
+
+
+COPIED_NORMS = {norm_title(t) for t in COPIED_TITLES}
+
+DEFAULT_CONFIG = {
+    "youtube_slots_et": ["08:00", "12:00", "15:00", "18:00", "21:00"],
+    "instagram_slots_et": ["08:00", "12:00", "21:00"],
+    "per_day": 5,
+    "instagram_per_day": 3,
+    "instagram_grace_minutes": 120,
+    "min_score": 0,
+    "review": True,
+    "youtube_enabled": True,
+    "instagram_enabled": True,
+    "hashtags_youtube": "#GTA6 #GTA #gaming #shorts",
+    "hashtags_instagram": "#GTA6 #GTA #gaming #reels",
+    "make": {"count": 8, "min_len": 30, "max_len": 60, "mode": "deep",
+             "caption_style": "gta", "language": "en", "moment_profile": "balanced"},
+    "neon_url": "http://127.0.0.1:8770",
+}
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def _write_json_atomic(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+    for attempt in range(10):  # Windows: antivirus or a reader can hold the file for a moment
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
+
+
+def load_config(home: Path = HOME) -> dict:
+    path = home / "config.json"
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if not path.exists():
+        _write_json_atomic(path, cfg)
+        return cfg
+    user = json.loads(path.read_text(encoding="utf-8"))
+    make = {**cfg["make"], **user.get("make", {})}
+    cfg.update(user)
+    cfg["make"] = make
+    return cfg
+
+
+def _empty_state() -> dict:
+    return {"jobs": {}, "posts": {}, "skipped": {}, "youtube_slots": {},
+            "instagram_queue": [], "instagram_day_count": {},
+            "instagram_last_slot": None, "youtube_paused": None}
+
+
+def load_state(home: Path = HOME) -> dict:
+    path = home / "state.json"
+    state = _empty_state()
+    if path.exists():
+        state.update(json.loads(path.read_text(encoding="utf-8")))
+    return state
+
+
+def save_state(state: dict, home: Path = HOME) -> None:
+    path = home / "state.json"
+    if path.exists():  # last good copy: state.json holds the only record of what was posted
+        try:
+            shutil.copyfile(path, home / "state.json.bak")
+        except OSError:
+            pass  # the backup is optional; never let it block recording a post
+    _write_json_atomic(path, state)
+
+
+@dataclass(frozen=True)
+class Clip:
+    id: str
+    job: str
+    title: str
+    hook: str
+    viral: float
+    start: float
+    end: float
+    ai: bool
+    src: str = ""  # source video key; empty means "same as the job"
+
+    @property
+    def source(self) -> str:
+        return self.src or self.job
+
+
+def _norm_url(u: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", (u or "").strip().lower()).rstrip("/")
+
+
+def source_key(job: dict) -> str:
+    """Identity of the source video behind a job record (older records have only a url)."""
+    return job.get("video_id") or _norm_url(job.get("url", ""))
+
+
+def find_source(state: dict, url: str, video_id: str = "") -> str | None:
+    for jid, j in state["jobs"].items():
+        if (video_id and j.get("video_id") == video_id) or \
+                (url and _norm_url(j.get("url", "")) == _norm_url(url)):
+            return jid
+    return None
+
+
+def job_clips(job_id: str, data: Path = DATA, src: str = "") -> list[Clip]:
+    path = data / f"{job_id}.state.json"
+    if not path.exists():
+        return []
+    job = json.loads(path.read_text(encoding="utf-8"))
+    if job.get("status") != "done":
+        return []
+    out = []
+    for c in job.get("clips") or []:
+        if c.get("error") is not None or not c.get("file"):
+            continue
+        out.append(Clip(
+            id=c["file"], job=job_id, title=c.get("title") or "", hook=c.get("hook") or "",
+            viral=c.get("viral") or 0, start=c.get("start") or 0, end=c.get("end") or 0,
+            ai=(c.get("axes") or {}).get("ai") is not None, src=src))
+    return out
+
+
+def has_ai_writing(c: Clip) -> bool:
+    return bool(c.ai and c.hook.strip() and c.title.strip()
+                and not ACTIVITY_TITLE.match(c.title.strip())
+                and norm_title(c.title) not in COPIED_NORMS)
+
+
+def overlaps(a: Clip, b: Clip) -> bool:
+    return a.source == b.source and a.start < b.end and b.start < a.end
+
+
+def _posted_clips(state: dict) -> list[Clip]:
+    return [Clip(cid, p["job"], "", "", 0, p["start"], p["end"], True,
+                 p.get("src") or source_key(state["jobs"].get(p["job"], {})))
+            for cid, p in state["posts"].items() if "job" in p]
+
+
+def candidates(state: dict, config: dict, data: Path = DATA) -> tuple[list[Clip], dict[str, str]]:
+    posted = _posted_clips(state)
+    skipped: dict[str, str] = {}
+    eligible: list[Clip] = []
+    for job_id, job in state["jobs"].items():
+        if not job.get("approved"):
+            continue
+        for c in job_clips(job_id, data, source_key(job)):
+            if c.id in state["posts"] or c.id in state["skipped"]:
+                continue
+            if any(overlaps(c, p) for p in posted):
+                continue
+            if not has_ai_writing(c):
+                skipped[c.id] = "no AI title/hook"
+            elif not (data / f"{c.id}.mp4").exists():
+                skipped[c.id] = "file missing"
+            elif c.viral < config["min_score"]:
+                skipped[c.id] = "below min score"
+            else:
+                eligible.append(c)
+    eligible.sort(key=lambda c: c.viral, reverse=True)
+    kept: list[Clip] = []
+    seen = {norm_title(p.get("title") or "") for p in state["posts"].values()} - {""}
+    for c in eligible:
+        if any(overlaps(c, k) for k in kept):
+            continue
+        n = norm_title(c.title)
+        if n and n in seen:
+            skipped[c.id] = "copied or duplicate title"
+            continue
+        seen.add(n)
+        kept.append(c)
+    return kept, skipped
+
+
+def _plain(s: str) -> str:
+    return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
+
+
+def youtube_title(c: Clip) -> str:
+    tag = " #Shorts"
+    return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
+
+
+def _caption(c: Clip, channel: str, hashtags: str, limit: int | None = None) -> str:
+    hook = _plain(c.hook).strip()
+    credit = f"\n\nCredit: {_plain(channel)}" if channel.strip() else ""
+    tail = f"{credit}\n\n{hashtags}"
+    if limit is not None:
+        hook = hook[:max(0, limit - len(tail))]
+    return hook + tail
+
+
+def youtube_description(c: Clip, channel: str, config: dict) -> str:
+    return _caption(c, channel, config["hashtags_youtube"])
+
+
+def instagram_caption(c: Clip, channel: str, config: dict) -> str:
+    return _caption(c, channel, config["hashtags_instagram"], 2200)
+
+
+def slots_utc(day_et: date, times: list[str]) -> list[datetime]:
+    out = []
+    for t in times:
+        h, m = (int(x) for x in t.split(":"))
+        out.append(datetime(day_et.year, day_et.month, day_et.day, h, m, tzinfo=ET).astimezone(UTC))
+    return sorted(out)
+
+
+def et_date(dt: datetime) -> str:
+    return dt.astimezone(ET).date().isoformat()
+
+
+def _slots_around(now: datetime, times: list[str]) -> list[datetime]:
+    today = now.astimezone(ET).date()
+    out = []
+    for d in (-1, 0, 1, 2):
+        out.extend(slots_utc(today + timedelta(days=d), times))
+    return sorted(out)
+
+
+def open_youtube_slots(state: dict, config: dict, now: datetime) -> list[datetime]:
+    lo, hi = now + timedelta(minutes=20), now + timedelta(hours=26)
+    return [s for s in _slots_around(now, config["youtube_slots_et"])
+            if lo < s <= hi and _iso(s) not in state["youtube_slots"]]
+
+
+def uploads_last_24h(state: dict, now: datetime) -> int:
+    n = 0
+    for p in state["posts"].values():
+        yt = p.get("youtube")
+        if yt and yt.get("uploaded_at"):
+            if now - timedelta(hours=24) < _parse(yt["uploaded_at"]) <= now:
+                n += 1
+    return n
+
+
+def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) -> list[tuple[datetime, Clip]]:
+    room = max(0, config["per_day"] - uploads_last_24h(state, now))
+    return list(zip(open_youtube_slots(state, config, now), clips))[:room]
+
+
+def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | None:
+    past = [s for s in _slots_around(now, config["instagram_slots_et"]) if s <= now]
+    if not past:
+        return None
+    slot = past[-1]
+    if now - slot > timedelta(minutes=config["instagram_grace_minutes"]):
+        return None
+    if _iso(slot) == state["instagram_last_slot"]:
+        return None
+    return slot
+
+
+def files_to_keep(state: dict, config: dict, data: Path = DATA) -> set[str]:
+    keep: set[str] = set()
+    eligible, _ = candidates(state, config, data)
+    for c in eligible:
+        keep.update({f"{c.id}.mp4", f"{c.id}.json", f"{c.job}.state.json"})
+    for job_id, job in state["jobs"].items():  # a job awaiting review must survive clean.ps1
+        if not job.get("approved"):
+            keep.add(f"{job_id}.state.json")
+            for c in job_clips(job_id, data):
+                if c.id not in state["posts"] and c.id not in state["skipped"]:
+                    keep.update({f"{c.id}.mp4", f"{c.id}.json"})
+    for cid, p in state["posts"].items():
+        # (a post without a youtube record is Instagram-only: YouTube never picks it up later)
+        if cid in state["instagram_queue"]:
+            keep.add(f"{cid}.mp4")
+    return keep
+
+
+def _try_create(path: Path, now: float) -> bool:
+    try:
+        with open(path, "x") as f:
+            f.write(str(now))
+        return True
+    except FileExistsError:
+        return False
+
+
+def _lock_started(path: Path) -> float | None:
+    """Acquire time of a lock file; None if it vanished."""
+    try:
+        try:
+            return float(path.read_text())
+        except ValueError:
+            return path.stat().st_mtime  # corrupt or empty: fall back to mtime
+    except FileNotFoundError:
+        return None
+
+
+def acquire_lock(home: Path = HOME, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "run.lock"
+    if _try_create(path, now):
+        return True
+    started = _lock_started(path)
+    if started is not None and now - started < LOCK_STALE_SECONDS:
+        return False
+    # Stale (or vanished): move it aside so only one racer can recreate it.
+    moved = home / f"run.lock.stale.{os.getpid()}.{time.time_ns()}"
+    try:
+        os.replace(path, moved)
+    except FileNotFoundError:
+        pass  # someone else took it over or released it; just race the create
+    else:
+        moved.unlink(missing_ok=True)
+    return _try_create(path, now)
+
+
+def release_lock(home: Path = HOME) -> None:
+    try:
+        (home / "run.lock").unlink()
+    except FileNotFoundError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Run loop, intake and CLI. Everything below talks to the outside world.
+# ---------------------------------------------------------------------------
+
+YOUTUBE_LOCKED_MSG = ("YouTube forced uploads private: apply for the API audit, "
+                      "then run resume-youtube")
+MAX_ATTEMPTS = 3
+
+
+class DamagedFile(Exception):
+    pass
+
+
+class Neon:
+    """Thin client for the NeonClipping app (never imported, only called over HTTP)."""
+
+    def __init__(self, config: dict, data: Path = DATA, root: Path = ROOT):
+        self.url = config["neon_url"].rstrip("/")
+        self.data, self.root = data, root
+
+    def _req(self, method: str, path: str, body: dict | None = None, timeout: int = 60):
+        req = urllib.request.Request(
+            self.url + path, method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+
+    def link(self, url: str) -> str:
+        return self._req("POST", "/link", {"url": url})["job"]
+
+    def job(self, job: str) -> dict:
+        path = self.data / f"{job}.state.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # missing or half-written: ask the app
+            return self._req("GET", f"/make/{job}")
+
+    def detect(self, source_id: str) -> dict:
+        return self._req("POST", "/facecam/detect", {"id": source_id}, timeout=300)
+
+    def make(self, body: dict) -> str:
+        return self._req("POST", "/make", body)["job"]
+
+    def ensure_running(self) -> None:
+        def up() -> bool:
+            try:
+                self._req("GET", "/healthz", timeout=3)
+                return True
+            except OSError:
+                return False
+        if up():
+            return
+        env = {**os.environ, "NEONCLIPPING_PORT": str(urlparse(self.url).port or 8770)}
+        # visible console on purpose: the user closes it before running clean.ps1
+        subprocess.Popen([str(self.root / ".venv" / "Scripts" / "python.exe"), "app.py"],
+                         cwd=self.root, env=env, creationflags=0x00000010)  # CREATE_NEW_CONSOLE
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if up():
+                return
+            time.sleep(2)
+        raise RuntimeError("NeonClipping did not start within 90 seconds")
+
+
+def source_info(url: str) -> tuple[str, str, str]:
+    """(title, channel, video id)."""
+    import ytdl  # NeonClipping's wrapper: cookies and client fallbacks for YouTube's bot check
+    with ytdl.YDL({"quiet": True, "skip_download": True, "noplaylist": True}) as y:
+        i = y.extract_info(url, download=False)
+    return i.get("title") or "", i.get("channel") or i.get("uploader") or "", i.get("id") or ""
+
+
+class AlreadyAdded(RuntimeError):
+    pass
+
+
+def _refuse_known(state: dict, url: str, video_id: str) -> None:
+    known = find_source(state, url, video_id)
+    if known:
+        raise AlreadyAdded(f"This video was already added as job {known}.")
+
+
+def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layout) -> None:
+    title, channel, video_id = info
+    state["jobs"][job] = {"url": url, "title": title, "channel": channel, "video_id": video_id,
+                          "added": _iso(datetime.now(UTC)),
+                          "approved": not config["review"], "layout": layout}
+
+
+def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, say=None,
+              known: dict | None = None) -> str:
+    """`known` is the real state, so a repeat video is refused even though `state` is a scratch."""
+    neon = neon or Neon(config)
+    details = info(url)  # first: if this fails, no NeonClipping job is left untracked
+    _refuse_known(known if known is not None else state, url, details[2])
+    neon.ensure_running()
+    if say:
+        say("Downloading the video... this can take several minutes.")
+    link_job = neon.link(url)
+    deadline = time.monotonic() + 30 * 60
+    while True:
+        j = neon.job(link_job)
+        if j.get("status") == "done":
+            break
+        if j.get("status") == "error":
+            raise RuntimeError(j.get("error") or "download failed")
+        if time.monotonic() > deadline:
+            raise TimeoutError("download took longer than 30 minutes")
+        time.sleep(3)
+    body = {**config["make"], "url": url, "layout": "blur"}
+    try:
+        fc = neon.detect(j["id"])
+    except Exception:  # no facecam info is fine: blur layout works for any video
+        fc = {}
+    if fc.get("found") and fc.get("confidence", 0) >= 0.5:
+        body.update(layout="stack", cam=fc["cam"], game=fc["game"])
+    job = neon.make(body)
+    _record_job(job, url, state, config, details, body["layout"])
+    return job
+
+
+def adopt(job: str, state: dict, config: dict, info=source_info, data: Path = DATA) -> None:
+    src = json.loads((data / f"{job}.state.json").read_text(encoding="utf-8"))
+    url = src["source"]["url"]
+    details = info(url)
+    _refuse_known(state, url, details[2])
+    _record_job(job, url, state, config, details, "unknown")
+
+
+def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
+    first = not any(j.get("approved") for j in state["jobs"].values())
+    state["jobs"][job]["approved"] = True
+    if first:
+        config["review"] = False
+        _write_json_atomic(home / "config.json", config)
+
+
+def _when(slot: datetime) -> str:
+    return (f"IST {slot.astimezone(IST):%Y-%m-%d %H:%M} "
+            f"(ET {slot.astimezone(ET):%Y-%m-%d %H:%M})")
+
+
+def preview(job: str, state: dict, config: dict, now: datetime | None = None,
+            data: Path = DATA) -> str:
+    now = now or datetime.now(UTC)
+    sim = copy.deepcopy(state)
+    sim["jobs"][job]["approved"] = True
+    clips, skipped = candidates(sim, config, data)
+    plan = {c.id: s for s, c in plan_youtube(sim, config, clips, now)}
+    counts = dict(sim["instagram_day_count"])
+    channel = sim["jobs"][job].get("channel", "")
+    lines = []
+    for c in (c for c in clips if c.job == job):
+        slot = plan.get(c.id)
+        lines += [f"[{c.viral:g}] {youtube_title(c)}",
+                  "    " + youtube_description(c, channel, config).replace(chr(10), chr(10) + "    ")]
+        if slot is None:
+            lines.append("    YouTube: waiting for a free slot")
+        else:
+            day = et_date(slot)
+            ig = counts.get(day, 0) < config["instagram_per_day"]
+            counts[day] = counts.get(day, 0) + ig
+            lines.append(f"    YouTube: {_when(slot)}")
+            lines.append("    Instagram: yes" if ig else "    Instagram: no")
+            if ig:
+                lines.append("    " + instagram_caption(c, channel, config).replace("\n", "\n    "))
+        lines.append(f"    {data / (c.id + '.mp4')}")
+    ids = {c.id for c in job_clips(job, data)}
+    for cid, why in {**sim["skipped"], **skipped}.items():
+        if cid in ids:
+            lines.append(f"SKIPPED {cid}: {why}")
+    return "\n".join(lines) or "No clips yet (is the job still running?)"
+
+
+def _post_record(c: Clip) -> dict:
+    return {"job": c.job, "src": c.src, "start": c.start, "end": c.end, "title": c.title,
+            "hook": c.hook, "viral": c.viral}
+
+
+def is_network_error(e: BaseException) -> bool:
+    """A failure that says nothing about the clip: retry on a later run, count no attempt."""
+    if isinstance(e, (OSError, httplib2.HttpLib2Error, urllib.error.URLError)):
+        return True
+    if getattr(e, "transient", False):  # InstagramError: network error or HTTP 5xx
+        return True
+    return getattr(getattr(e, "resp", None), "status", 0) >= 500  # google HttpError
+
+
+def _attempt(state: dict, cid: str, platform: str) -> int:
+    row = state.setdefault("attempts", {}).setdefault(cid, {})
+    row[platform] = row.get(platform, 0) + 1
+    return row[platform]
+
+
+def _youtube_locked(yt, home, video_id, svc, log) -> bool:
+    try:
+        return yt.is_locked(yt.read_status(home, video_id, svc=svc))
+    except Exception as e:  # upload itself worked; do not treat a status hiccup as a lock
+        log(f"YouTube status check failed for {video_id}: {e!r}")
+        return False
+
+
+def _run_youtube(state, config, clips, now, yt, home, data, log) -> bool:
+    """Returns True when YouTube could not be used this run because of its connection."""
+    if state["youtube_paused"]:
+        log(f"YouTube paused: {state['youtube_paused']}")
+        return False
+    try:
+        svc = yt.service(home)
+    except yt.AuthError:
+        log("YouTube not connected: run connect-youtube")
+        return True
+    except Exception as e:
+        log(f"YouTube unavailable: {e!r}")
+        return False
+    tags = [t.lstrip("#") for t in config["hashtags_youtube"].split()]
+    for slot, c in plan_youtube(state, config, clips, now):
+        path = data / f"{c.id}.mp4"
+        if not path.exists():
+            state["skipped"][c.id] = "file missing"
+            continue
+        channel = state["jobs"][c.job].get("channel", "")
+        try:
+            vid = yt.upload(home, path, youtube_title(c), youtube_description(c, channel, config),
+                            slot, tags, svc=svc)
+        except yt.QuotaExceeded:
+            log("YouTube quota exceeded: will retry on a later run")
+            return False
+        except yt.AuthError as e:
+            log(f"YouTube auth failed: {e}")
+            return True
+        except Exception as e:
+            if is_network_error(e):
+                log(f"YouTube network problem, will retry on a later run: {e!r}")
+                return False
+            n = _attempt(state, c.id, "youtube")
+            log(f"YouTube upload failed for {c.id} (attempt {n}): {e!r}")
+            if n >= MAX_ATTEMPTS:
+                state["skipped"][c.id] = f"failed: YouTube upload: {e!r}"[:200]
+            return False
+        post = state["posts"][c.id] = _post_record(c)
+        post["youtube"] = {"video_id": vid, "publish_at": _iso(slot), "uploaded_at": _iso(now)}
+        state["youtube_slots"][_iso(slot)] = c.id
+        log(f"YouTube: {c.id} -> https://youtu.be/{vid} at {_when(slot)}")
+        save_state(state, home)
+        if _youtube_locked(yt, home, vid, svc, log):
+            state["youtube_paused"] = YOUTUBE_LOCKED_MSG
+            log(YOUTUBE_LOCKED_MSG)
+            return False
+        day = et_date(slot)
+        if (state["instagram_day_count"].get(day, 0) < config["instagram_per_day"]
+                and len(state["instagram_queue"]) < 2 * config["instagram_per_day"]):
+            state["instagram_queue"].append(c.id)
+            state["instagram_day_count"][day] = state["instagram_day_count"].get(day, 0) + 1
+    return False
+
+
+def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -> None:
+    slot = due_instagram_slot(state, config, now)
+    if slot is None:
+        return
+    queue = state["instagram_queue"]
+    if not queue and feed and clips:
+        best = clips[0]  # candidates() sorts by viral, best first
+        state["posts"][best.id] = _post_record(best)
+        queue.append(best.id)
+    while queue:
+        cid = queue[0]
+        post = state["posts"][cid]
+        path = data / f"{cid}.mp4"
+        if not path.exists():
+            queue.pop(0)
+            post["failed"] = "file missing"
+            log(f"Instagram: {cid} skipped, file missing")
+            continue
+        c = Clip(cid, post["job"], post["title"], post["hook"], post["viral"],
+                 post["start"], post["end"], True)
+        try:
+            channel = state["jobs"].get(c.job, {}).get("channel", "")
+            media_id, link = ig.post_reel(home, path, instagram_caption(c, channel, config))
+        except Exception as e:  # InstagramError, or anything odd (KeyError, timeout, ...)
+            if getattr(e, "code", None) == 190:
+                log("Instagram token rejected: reconnect Instagram: run connect-instagram <token>")
+                return
+            if is_network_error(e):
+                log(f"Instagram network problem, will retry on a later run: {e!r}")
+                return
+            n = _attempt(state, cid, "instagram")
+            log(f"Instagram post failed for {cid} (attempt {n}): {e!r}")
+            if n >= MAX_ATTEMPTS:
+                queue.pop(0)
+                post["failed"] = f"instagram: {e!r}"[:200]
+            return
+        post["instagram"] = {"media_id": media_id, "permalink": link, "posted_at": _iso(now)}
+        queue.pop(0)
+        state["instagram_last_slot"] = _iso(slot)
+        log(f"Instagram: {cid} -> {link}")
+        save_state(state, home)  # the reel is public: record it before anything else can fail
+        return
+
+
+def _load_all(home: Path) -> tuple[dict, dict]:
+    loaded = []
+    for name, fn in (("config.json", load_config), ("state.json", load_state)):
+        try:
+            loaded.append(fn(home))
+        except json.JSONDecodeError as e:
+            hint = ("restore it from state.json.bak or ask for help" if name == "state.json"
+                    else "fix or delete it")
+            raise DamagedFile(f"{name} is damaged; {hint} - nothing was posted") from e
+    return loaded[0], loaded[1]
+
+
+def _append_log(home: Path, lines: list[str], now: datetime) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    stamp = now.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    with open(home / "autopost.log", "a", encoding="utf-8") as f:
+        f.writelines(f"{stamp} {line}\n" for line in lines)
+
+
+def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopost_instagram,
+        home: Path = HOME, data: Path = DATA) -> list[str]:
+    now = now or datetime.now(UTC)
+    if not acquire_lock(home):
+        _append_log(home, ["another run is active"], now)
+        return ["another run is active"]
+    lines: list[str] = []
+    log = lines.append
+    try:
+        try:
+            config, state = _load_all(home)
+        except DamagedFile as e:
+            log(str(e))
+            raise
+        try:
+            ig_connected = bool(instagram.load(home))
+            ig_note = "Instagram not connected: run connect-instagram <token>"
+        except Exception as e:  # e.g. a damaged instagram.json must not stop YouTube
+            ig_connected, ig_note = False, f"Instagram unavailable: {e!r}"
+        if config["instagram_enabled"] and not ig_connected:
+            log(ig_note)
+        if config["instagram_enabled"] and ig_connected:
+            try:
+                instagram.refresh_if_needed(home, now)
+            except Exception as e:
+                log(f"Instagram token refresh failed: {e!r}")
+        state["last_run"] = _iso(now)
+        clips, skipped = candidates(state, config, data)
+        # "below min score" is recomputed every run, so lowering min_score brings clips back
+        skipped = {k: v for k, v in skipped.items() if v != "below min score"}
+        state["skipped"].update(skipped)
+        for cid, why in skipped.items():
+            log(f"Skipped {cid}: {why}")
+        yt_down = False
+        if config["youtube_enabled"]:
+            try:
+                yt_down = _run_youtube(state, config, clips, now, youtube, home, data, log)
+            except Exception as e:
+                log(f"YouTube step failed: {e!r}")
+        if config["instagram_enabled"] and ig_connected:
+            feed = not config["youtube_enabled"] or bool(state["youtube_paused"]) or yt_down
+            fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]]
+            try:
+                _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
+            except Exception as e:
+                log(f"Instagram step failed: {e!r}")
+        save_state(state, home)
+        return lines
+    except DamagedFile:
+        raise
+    except Exception as e:  # nothing prints under pythonw, so leave a trace in autopost.log
+        log(f"Run failed: {e!r}")
+        raise
+    finally:
+        release_lock(home)
+        if lines:
+            _append_log(home, lines, now)
+
+
+def status_text(state: dict, home: Path = HOME, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    out = []
+    last = state.get("last_run")
+    if not last:
+        out.append("Last run: never  WARNING: posting has not run yet (is the scheduled task installed?)")
+    else:
+        stale = now - _parse(last) > timedelta(hours=1)
+        out.append(f"Last run: {last}" + ("  WARNING: over 1 hour ago, posting may have stopped" if stale else ""))
+    try:
+        ig = autopost_instagram.load(home)
+    except Exception:
+        ig = None
+    yt_ok = (home / "youtube_token.json").exists()
+    out.append(f"YouTube: {'connected' if yt_ok else 'NOT connected'}; paused: {state['youtube_paused'] or 'no'}")
+    out.append("Instagram: " + ("config damaged" if ig is None else
+                                "connected" if ig.get("access_token") else "NOT connected"))
+    out.append("Jobs:")
+    out += [f"  {j} {'approved' if v.get('approved') else 'WAITING FOR APPROVAL'}  {v.get('title', '')}"
+            for j, v in state["jobs"].items()] or ["  none"]
+    out.append("Scheduled on YouTube:")
+    sched = sorted((p["youtube"]["publish_at"], p["youtube"]["video_id"])
+                   for p in state["posts"].values() if p.get("youtube"))
+    future = [(at, vid) for at, vid in sched if _parse(at) > now]
+    out += [f"  https://youtu.be/{vid}  {_when(_parse(at))}" for at, vid in future] or ["  none"]
+    out.append(f"  ({len(sched) - len(future)} already published)")
+    out.append("Instagram:")
+    out += [f"  {cid} (queued)" for cid in state["instagram_queue"]]
+    out += [f"  {cid}: {p['instagram']['permalink'] or '(published)'}"
+            for cid, p in state["posts"].items() if p.get("instagram")]
+    out += [f"  {cid} FAILED: {p['failed']}" for cid, p in state["posts"].items() if p.get("failed")]
+    if out[-1] == "Instagram:":
+        out.append("  none")
+    out.append("Skipped:")
+    out += [f"  {cid}: {why}" for cid, why in state["skipped"].items()] or ["  none"]
+    obtained = (ig or {}).get("obtained_at")
+    if obtained:
+        out.append(f"Instagram token age: "
+                   f"{(now - datetime.fromisoformat(obtained.replace('Z', '+00:00'))).days} days")
+    try:
+        tail = (home / "autopost.log").read_text(encoding="utf-8").splitlines()[-5:]
+    except OSError:
+        tail = []
+    out.append("Recent log:")
+    out += [f"  {line}" for line in tail] or ["  (empty)"]
+    return "\n".join(out)
+
+
+def _mutate_state(home: Path, fn, tries: int = 300, sleep=time.sleep) -> None:
+    """Load, change and save state under the run lock so a running upload is not overwritten.
+    A run can hold the lock for minutes (Instagram processing), so wait up to ~15 min."""
+    for i in range(tries):
+        if acquire_lock(home):
+            break
+        if i == 0:
+            print("Waiting for the current posting run to finish...")
+        sleep(3)
+    else:
+        raise RuntimeError("A posting run is still in progress; try again in a few minutes.")
+    try:
+        config, state = _load_all(home)
+        fn(state, config)
+        save_state(state, home)
+    finally:
+        release_lock(home)
+
+
+def _cmd_add(url: str) -> None:
+    scratch = {"jobs": {}}
+    config, known = load_config(), load_state()
+    job = add_video(url, scratch, config, say=print, known=known)
+    try:
+        _mutate_state(HOME, lambda s, c: s["jobs"].update({job: scratch["jobs"][job]}))
+    except Exception as e:
+        raise RuntimeError(f"Job {job} was made but not recorded ({e}); "
+                           f"run: autopost.py adopt {job}") from e
+    if scratch["jobs"][job]["approved"]:
+        print(f"Added job {job}. It will post automatically once its clips are ready.")
+    else:
+        print(f"Added job {job}. When clips are ready: autopost.py preview {job}, "
+              f"then autopost.py approve {job}")
+
+
+TASK_NAME = "NeonClipping Autopost"
+TASK_SETTINGS_PS = (
+    "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+    f"-StartWhenAvailable -MultipleInstances IgnoreNew; Set-ScheduledTask -TaskName '{TASK_NAME}' -Settings $s")
+
+
+def install_task_commands(root: Path = ROOT) -> list[list[str]]:
+    py, script = root / ".venv" / "Scripts" / "pythonw.exe", root / "autopost.py"
+    return [["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "15",
+             "/TN", TASK_NAME, "/TR", f'"{py}" "{script}" run'],
+            # a laptop must keep posting on battery and catch up after sleep
+            ["powershell", "-NoProfile", "-Command", TASK_SETTINGS_PS]]
+
+
+def _cmd_install_task() -> int:
+    for cmd in install_task_commands():
+        if subprocess.call(cmd):
+            return 1
+    return 0
+
+
+HELP = """usage: autopost.py <command>
+  add <url>               download a video, make clips, schedule them
+  adopt <job>             take over a clip job you already made by hand
+  preview <job>           show what would post, and when
+  approve <job>           allow a job to post (the first approve turns review off)
+  run                     post what is due (the scheduled task runs this)
+  status                  jobs, schedule, Instagram queue, problems
+  keep-list               clip files that must not be deleted
+  connect-youtube         sign in to YouTube (needs data/autopost/client_secret.json)
+  connect-instagram <token>
+                          token = long-lived Facebook user access token from Graph API
+                          Explorer, extended in the Access Token Debugger
+  resume-youtube          resume after a YouTube lock is cleared
+  install-task            run every 15 minutes with Task Scheduler"""
+
+ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1,
+        "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0,
+        "install-task": 0}
+
+
+def _dispatch(cmd: str, args: list[str]) -> int:
+    if cmd == "add":
+        _cmd_add(args[0])
+    elif cmd == "adopt":
+        _mutate_state(HOME, lambda s, c: adopt(args[0], s, c))
+        print(f"Adopted job {args[0]}.")
+    elif cmd == "approve":
+        _mutate_state(HOME, lambda s, c: approve(args[0], s, c, HOME))
+        print(f"Approved job {args[0]}.")
+    elif cmd == "resume-youtube":
+        _mutate_state(HOME, lambda s, c: s.update(youtube_paused=None))
+        print("YouTube resumed.")
+    elif cmd == "preview":
+        config, state = _load_all(HOME)
+        print(preview(args[0], state, config))
+    elif cmd == "run":
+        print("\n".join(run()))
+    elif cmd == "status":
+        print(status_text(_load_all(HOME)[1], HOME))
+    elif cmd == "keep-list":
+        config, state = _load_all(HOME)
+        print("\n".join(sorted(files_to_keep(state, config))))
+    elif cmd == "connect-youtube":
+        print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
+    elif cmd == "connect-instagram":
+        print(f"Connected to Instagram account: {autopost_instagram.connect(HOME, args[0])}")
+    else:
+        return _cmd_install_task()
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:  # pythonw has no console streams
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    cmd, args = (argv[0] if argv else ""), argv[1:]
+    if ARGS.get(cmd) != len(args):
+        print(HELP)
+        return 2
+    try:
+        return _dispatch(cmd, args)
+    except DamagedFile as e:
+        print(e)
+    except KeyError as e:
+        print(f"Unknown job or missing field: {e}")
+    except Exception as e:  # includes yt-dlp download errors and Instagram/network errors
+        print(f"Failed: {e}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
