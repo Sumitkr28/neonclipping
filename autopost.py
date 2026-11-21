@@ -8,6 +8,7 @@ import dataclasses
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 import httplib2
 
+import autopost_bot
 import autopost_gemini
 import autopost_instagram
 import autopost_youtube
@@ -299,7 +301,12 @@ def _slots_around(now: datetime, times: list[str]) -> list[datetime]:
 
 
 def bot_configured(home: Path) -> bool:
-    return (Path(home) / "bot.json").exists()
+    """True only for a finished setup: a half-set-up bot.json (just a kv_id) must not count."""
+    try:
+        cfg = json.loads((Path(home) / "bot.json").read_text(encoding="utf-8"))
+        return bool(cfg.get("worker_url") and cfg.get("secret"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def open_youtube_slots(state: dict, config: dict, now: datetime) -> list[datetime]:
@@ -692,7 +699,12 @@ def _youtube_locked(yt, home, video_id, svc, log) -> bool:
         return False
 
 
-def _run_youtube(state, config, clips, now, yt, home, data, log) -> bool:
+def _emit(events, kind: str, text: str) -> None:
+    if events is not None:
+        events.append({"kind": kind, "text": text})
+
+
+def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) -> bool:
     """Returns True when YouTube could not be used this run because of its connection."""
     if state.get("bot_paused"):
         log("Paused from Telegram")
@@ -732,15 +744,18 @@ def _run_youtube(state, config, clips, now, yt, home, data, log) -> bool:
             log(f"YouTube upload failed for {c.id} (attempt {n}): {e!r}")
             if n >= MAX_ATTEMPTS:
                 state["skipped"][c.id] = f"failed: YouTube upload: {e!r}"[:200]
+                _emit(events, "failed", f"YouTube upload failed 3 times, skipped: {c.title or c.id}")
             return False
         post = state["posts"][c.id] = _post_record(c)
         post["youtube"] = {"video_id": vid, "publish_at": _iso(slot), "uploaded_at": _iso(now)}
         state["youtube_slots"][_iso(slot)] = c.id
         log(f"YouTube: {c.id} -> https://youtu.be/{vid} at {_when(slot)}")
+        _emit(events, "scheduled", f"Scheduled on YouTube: {c.title or c.id}, {_when(slot)}")
         save_state(state, home)
         if _youtube_locked(yt, home, vid, svc, log):
             state["youtube_paused"] = YOUTUBE_LOCKED_MSG
             log(YOUTUBE_LOCKED_MSG)
+            _emit(events, "youtube_locked", YOUTUBE_LOCKED_MSG)
             return False
         day = et_date(slot)
         if (state["instagram_day_count"].get(day, 0) < config["instagram_per_day"]
@@ -801,7 +816,8 @@ def _fail(state: dict, cid: str, post: dict, why: str) -> None:
         state["skipped"][cid] = f"failed: {why}"
 
 
-def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False) -> None:
+def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False,
+                           events=None) -> None:
     """Pre-upload Reels for slots in the next instagram_prepare_hours; the cloud bot publishes them."""
     if state.get("bot_paused"):
         return
@@ -860,6 +876,7 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
             log(f"Instagram prepare failed for {cid} (attempt {n}): {e!r}")
             if n >= MAX_ATTEMPTS:
                 _fail(state, cid, post, f"instagram: {e!r}"[:200])
+                _emit(events, "failed", f"Instagram prepare failed 3 times, skipped: {post['title'] or cid}")
             return
         state["posts"].setdefault(cid, post)
         prepared[_iso(slot)] = {"clip": cid, "container_id": container, "title": post["title"],
@@ -868,6 +885,269 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         count[day] = count.get(day, 0) + 1
         log(f"Instagram: {cid} prepared for {_when(slot)}")
         save_state(state, home)
+
+
+# ---------------------------------------------------------------------------
+# Telegram cloud bot: what the laptop sends and how it applies the answer.
+# ---------------------------------------------------------------------------
+
+def _acks(state: dict) -> dict:
+    a = state.setdefault("bot_acks", {})
+    a.setdefault("commands", [])
+    a.setdefault("ig_results", [])
+    return a
+
+
+def _clip_state(state: dict, cid: str, now: datetime) -> tuple[str, str]:
+    if cid in state["skipped"]:
+        return "skipped", state["skipped"][cid]
+    p = state["posts"].get(cid) or {}
+    yt = p.get("youtube") or {}
+    if p.get("instagram") or (yt.get("publish_at") and _parse(yt["publish_at"]) <= now):
+        return "posted", ""
+    if yt.get("publish_at") or any(e["clip"] == cid for e in state.get("ig_prepared", {}).values()):
+        return "scheduled", ""
+    return "waiting", ""
+
+
+def _snapshot_jobs(state: dict, config: dict, data: Path, now: datetime) -> list[dict]:
+    titles = state.get("titles", {})
+    out = []
+    for jid, j in state["jobs"].items():
+        rows = {c.id: (c.title, c.viral) for c in job_clips(jid, data, source_key(j))}
+        for cid, c in state["posts"].items():  # clips whose files are cleaned up still count
+            if c.get("job") == jid:
+                rows[cid] = (c.get("title", ""), c.get("viral", 0))
+        clips = []
+        for cid, (title, viral) in rows.items():
+            st, why = _clip_state(state, cid, now)
+            clips.append({"clip": cid, "title": titles.get(cid, {}).get("title") or title,
+                          "viral": viral, "state": st, "reason": why})
+        out.append({"job": jid, "title": j.get("title", ""), "channel": j.get("channel", ""),
+                    "approved": bool(j.get("approved")), "campaign": j.get("campaign", ""),
+                    "clips": clips})
+    return out
+
+
+def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: datetime,
+                       events: list[dict]) -> dict:
+    scheduled, posts = [], []
+    cutoff = now - timedelta(days=30)
+    for cid, p in state["posts"].items():
+        yt, ig = p.get("youtube") or {}, p.get("instagram") or {}
+        if yt.get("publish_at") and _parse(yt["publish_at"]) > now and not yt.get("unscheduled") \
+                and cid not in state["skipped"]:
+            scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": yt["video_id"],
+                              "publish_at": yt["publish_at"]})
+        stamps = [t for t in (yt.get("uploaded_at"), ig.get("posted_at")) if t]
+        if stamps and max(_parse(t) for t in stamps) > cutoff:
+            posts.append({"clip": cid, "job": p.get("job", ""), "title": p.get("title", ""),
+                          "viral": p.get("viral", 0),
+                          "campaign": state["jobs"].get(p.get("job"), {}).get("campaign", ""),
+                          "youtube_id": yt.get("video_id", ""), "youtube_at": yt.get("publish_at", ""),
+                          "instagram_id": ig.get("media_id", ""), "instagram_link": ig.get("permalink", ""),
+                          "instagram_at": ig.get("posted_at", "")})
+    try:
+        ig_ok = bool(autopost_instagram.load(home).get("access_token"))
+    except Exception:
+        ig_ok = False
+    waiting = 0
+    for jid in state["jobs"]:
+        waiting += sum(1 for c in job_clips(jid, data) if c.ai and c.id not in state.get("titles", {})
+                       and c.id not in state["posts"] and c.id not in state["skipped"])
+    snapshot = {
+        "last_run": state.get("last_run"), "paused": bool(state.get("bot_paused")),
+        "youtube": {"connected": (home / "youtube_token.json").exists(),
+                    "paused_reason": state.get("youtube_paused"),
+                    "backlog_until": max((s["publish_at"] for s in scheduled), default=None)},
+        "instagram": {"connected": ig_ok},
+        "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
+        "jobs": _snapshot_jobs(state, config, data, now),
+        "scheduled": scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
+    plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
+            for slot, e in state.get("ig_prepared", {}).items()]
+    acks = _acks(state)
+    return {"now": _iso(now), "snapshot": snapshot, "events": list(events), "ig_plan": plan,
+            "acks": {"commands": list(acks["commands"]), "ig_results": list(acks["ig_results"])}}
+
+
+def _clips_ready_events(state: dict, config: dict, data: Path, home: Path, events: list) -> None:
+    """One `clips_ready` event per job, when its titles are first all ready and it awaits approval."""
+    sent = state.setdefault("clips_ready_sent", [])
+    gem = titles_on(config, home)
+    for jid, j in state["jobs"].items():
+        if j.get("approved") or jid in sent:
+            continue
+        clips = job_clips(jid, data, source_key(j))
+        if not clips or (gem and any(c.ai and c.id not in state.get("titles", {}) for c in clips)):
+            continue
+        sent.append(jid)
+        _emit(events, "clips_ready",
+              f"{len(clips)} clips ready for {j.get('title') or jid}. Send /approve {jid} to post them.")
+
+
+def _spawn_add(url: str, campaign: str) -> None:
+    argv = [sys.executable, str(ROOT / "autopost.py"), "add", url]
+    if campaign:
+        argv += ["--campaign", campaign]
+    # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: outlives this run
+    flags = {"creationflags": 0x00000008 | 0x00000200 | 0x08000000} if os.name == "nt" else {}
+    subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **flags)
+
+
+def _drop_prepared(state: dict, clip: str = "", container: str = "") -> None:
+    for slot in [s for s, e in state.get("ig_prepared", {}).items()
+                 if (clip and e["clip"] == clip) or (container and e["container_id"] == container)]:
+        del state["ig_prepared"][slot]
+
+
+def _apply_ig_result(state: dict, config: dict, r: dict, data: Path, log) -> None:
+    cid, container = r.get("clip", ""), r.get("container_id", "")
+    entry = next((e for e in state.get("ig_prepared", {}).values() if e["container_id"] == container), None)
+    if r.get("status") == "published":
+        p = state["posts"].get(cid)
+        if p is None:  # fallback clip: never recorded in posts until now
+            found = next((c for jid, j in state["jobs"].items()
+                          for c in job_clips(jid, data, source_key(j)) if c.id == cid), None)
+            p = state["posts"][cid] = _post_record(found) if found else {
+                "title": (entry or {}).get("title", ""), "hook": "", "viral": 0}
+        p["instagram"] = {"media_id": r.get("media_id", ""), "permalink": r.get("permalink", ""),
+                          "posted_at": r.get("at") or _iso(datetime.now(UTC)), "slot": r.get("slot_utc", "")}
+        _drop_prepared(state, container=container)
+        log(f"Instagram: {cid} published by the bot -> {r.get('permalink', '')}")
+    else:  # expired / missed / failed: the clip is prepared again later, no attempt counted
+        _drop_prepared(state, container=container)
+        log(f"Instagram: {cid} was {r.get('status')} ({r.get('error', '')}); it will be prepared again")
+
+
+def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log) -> tuple[bool, str]:
+    """(done, text). done False means a network problem: keep the command for the next sync."""
+    p = state["posts"].get(clip) or {}
+    y = p.get("youtube") or {}
+    if y.get("video_id") and y.get("publish_at") and _parse(y["publish_at"]) > now and not y.get("unscheduled"):
+        try:
+            yt.set_schedule(home, y["video_id"], None)
+        except Exception as e:
+            if is_network_error(e):
+                return False, ""
+            log(f"Skip {clip}: could not unschedule on YouTube: {e!r}")
+            state["skipped"][clip] = "skipped from Telegram"
+            _drop_prepared(state, clip=clip)
+            return True, f"Skipped {clip}, but YouTube would not unschedule it: it may still publish."
+        y["unscheduled"] = True
+        state["youtube_slots"].pop(y["publish_at"], None)
+    state["skipped"][clip] = "skipped from Telegram"
+    _drop_prepared(state, clip=clip)
+    return True, f"Skipped {p.get('title') or clip}."
+
+
+def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: Path,
+                   log) -> tuple[bool, str]:
+    cmd, args = c.get("cmd"), [str(a) for a in c.get("args") or []]
+    try:
+        if cmd == "add":
+            if not args or not re.match(r"^https?://", args[0]):
+                return True, "That does not look like a video link."
+            _spawn_add(args[0], args[1].strip() if len(args) > 1 else "")
+            return True, "Started: downloading and making clips. I will message you when they are ready."
+        if cmd == "approve":
+            approve(args[0], state, config, home)
+            return True, f"Approved {args[0]}. Its clips will post automatically."
+        if cmd == "skip":
+            return _cmd_skip(state, args[0], now, yt, home, log)
+    except (KeyError, IndexError):
+        return True, f"Unknown job or clip: {args[0] if args else ''}"
+    except Exception as e:
+        log(f"Bot command {cmd} failed: {e!r}")
+        return True, f"{cmd} failed: {e}"[:200]
+    return True, f"Unknown command: {cmd}"
+
+
+def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt, home: Path, log,
+                      events: list) -> None:
+    svc, moved = None, 0
+    for it in items:
+        vid = it.get("video_id")
+        cid, p = next(((k, v) for k, v in state["posts"].items()
+                       if (v.get("youtube") or {}).get("video_id") == vid), (None, None))
+        if p is None or cid in state["skipped"]:
+            continue
+        y = p["youtube"]
+        if y.get("publish_at") and _parse(y["publish_at"]) > now and not y.get("unscheduled"):
+            continue  # already re-slotted: the Worker entry just has not been cleared yet
+        slots = open_youtube_slots(state, config, now)
+        if not slots:
+            log(f"Reschedule {cid}: no open YouTube slot yet, it stays private")
+            continue
+        try:
+            svc = svc or yt.service(home)
+            yt.set_schedule(home, vid, slots[0], svc=svc)
+        except Exception as e:
+            log(f"Reschedule {cid} failed: {e!r}")
+            if is_network_error(e):
+                break
+            continue
+        for k in [k for k, v in state["youtube_slots"].items() if v == cid]:
+            del state["youtube_slots"][k]
+        y["publish_at"] = _iso(slots[0])
+        y.pop("unscheduled", None)
+        state["youtube_slots"][_iso(slots[0])] = cid
+        state["youtube_held"] = [h for h in state.get("youtube_held", []) if h.get("video_id") != vid]
+        moved += 1
+        log(f"YouTube: {cid} re-scheduled for {_when(slots[0])}")
+    if moved:
+        _emit(events, "info", f"Re-scheduled {moved} paused video{'s' * (moved != 1)} on YouTube.")
+
+
+def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt, home: Path,
+                        data: Path, log, events: list) -> None:
+    acks = _acks(state)
+    for r in resp.get("ig_results") or []:
+        container = r.get("container_id")
+        if not container:
+            continue
+        if container not in acks["ig_results"]:  # applied once; the ack goes out on the next sync
+            try:
+                _apply_ig_result(state, config, r, data, log)
+            except Exception as e:
+                log(f"Instagram result for {r.get('clip')} not applied: {e!r}")
+                continue
+            acks["ig_results"].append(container)
+    for c in resp.get("commands") or []:
+        cid = c.get("id")
+        if not cid or cid in acks["commands"]:
+            continue
+        done, text = _apply_command(state, config, c, now, yt, home, log)
+        if done:
+            acks["commands"].append(cid)
+            _emit(events, "command_result", text)
+    if "paused" in resp:
+        state["bot_paused"] = bool(resp["paused"])
+    if "held" in resp:
+        state["youtube_held"] = list(resp["held"] or [])
+    _apply_reschedule(state, config, resp.get("reschedule") or [], now, yt, home, log, events)
+
+
+def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> None:
+    """Never raises: a bot problem must not stop posting. Events and acks stay until a sync works."""
+    try:
+        state["bot_events"] = (state.get("bot_events", []) + events)[-200:]
+        payload = build_sync_payload(state, config, home, data, now, state["bot_events"])
+        resp = bot.sync(home, payload)
+        acks = _acks(state)  # delivered: forget exactly what was sent
+        acks["commands"] = [a for a in acks["commands"] if a not in payload["acks"]["commands"]]
+        acks["ig_results"] = [a for a in acks["ig_results"] if a not in payload["acks"]["ig_results"]]
+        state["bot_events"] = state["bot_events"][len(payload["events"]):]
+    except Exception as e:  # BotError never carries the secret
+        log(f"Bot sync failed: {e}")
+        return
+    new_events: list[dict] = []
+    try:
+        apply_sync_response(state, config, resp, now, yt, home, data, log, new_events)
+    except Exception as e:
+        log(f"Bot response not fully applied: {e!r}")
+    state["bot_events"] = (state["bot_events"] + new_events)[-200:]
 
 
 def _load_all(home: Path) -> tuple[dict, dict]:
@@ -890,13 +1170,14 @@ def _append_log(home: Path, lines: list[str], now: datetime) -> None:
 
 
 def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopost_instagram,
-        home: Path = HOME, data: Path = DATA, gemini=autopost_gemini) -> list[str]:
+        home: Path = HOME, data: Path = DATA, gemini=autopost_gemini, bot=autopost_bot) -> list[str]:
     now = now or datetime.now(UTC)
     if not acquire_lock(home):
         _append_log(home, ["another run is active"], now)
         return ["another run is active"]
     lines: list[str] = []
     log = lines.append
+    events: list[dict] = []
     try:
         try:
             config, state = _load_all(home)
@@ -920,6 +1201,11 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             lines.extend(ensure_titles(state, config, data, home, now, gemini))
         except Exception as e:
             log(f"Gemini titles step failed: {e!r}")
+        if bot_configured(home):
+            try:
+                _clips_ready_events(state, config, data, home, events)
+            except Exception as e:
+                log(f"Bot clips-ready check failed: {e!r}")
         clips, skipped = candidates(state, config, data, home)
         # "below min score" is recomputed every run, so lowering min_score brings clips back
         skipped = {k: v for k, v in skipped.items() if v != "below min score"}
@@ -929,7 +1215,7 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
         yt_down = False
         if config["youtube_enabled"]:
             try:
-                yt_down = _run_youtube(state, config, clips, now, youtube, home, data, log)
+                yt_down = _run_youtube(state, config, clips, now, youtube, home, data, log, events)
             except Exception as e:
                 log(f"YouTube step failed: {e!r}")
         if config["instagram_enabled"] and ig_connected:
@@ -937,11 +1223,14 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]]
             try:
                 if bot_configured(home):
-                    _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed)
+                    _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed, events)
                 else:
                     _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:
                 log(f"Instagram step failed: {e!r}")
+        if bot_configured(home):  # last, in its own isolation: posting is already done and saved
+            save_state(state, home)
+            _bot_sync(state, config, home, data, now, events, youtube, log, bot)
         save_state(state, home)
         return lines
     except DamagedFile:
@@ -973,6 +1262,13 @@ def status_text(state: dict, home: Path = HOME, now: datetime | None = None,
     out.append(f"YouTube: {'connected' if yt_ok else 'NOT connected'}; paused: {state['youtube_paused'] or 'no'}")
     out.append("Instagram: " + ("config damaged" if ig is None else
                                 "connected" if ig.get("access_token") else "NOT connected"))
+    if bot_configured(home):
+        held = state.get("youtube_held") or []
+        out.append("Telegram bot: connected" + ("; PAUSED from Telegram" if state.get("bot_paused") else "")
+                   + (f"; {len(held)} YouTube video{'s' * (len(held) != 1)} held (private until resumed)"
+                      if held else ""))
+    else:
+        out.append("Telegram bot: NOT connected (optional: run connect-telegram)")
     if autopost_gemini.load_key(home):
         waiting = 0
         for jid in state["jobs"] if data is not None else ():
@@ -988,9 +1284,11 @@ def status_text(state: dict, home: Path = HOME, now: datetime | None = None,
             for j, v in state["jobs"].items()] or ["  none"]
     out.append("Scheduled on YouTube:")
     sched = sorted((p["youtube"]["publish_at"], p["youtube"]["video_id"])
-                   for p in state["posts"].values() if p.get("youtube"))
+                   for p in state["posts"].values() if p.get("youtube") and not p["youtube"].get("unscheduled"))
     future = [(at, vid) for at, vid in sched if _parse(at) > now]
-    out += [f"  https://youtu.be/{vid}  {_when(_parse(at))}" for at, vid in future] or ["  none"]
+    held_ids = {h.get("video_id") for h in state.get("youtube_held") or []}
+    out += [f"  https://youtu.be/{vid}  {_when(_parse(at))}" + ("  HELD: private on YouTube" if vid in held_ids else "")
+            for at, vid in future] or ["  none"]
     out.append(f"  ({len(sched) - len(future)} already published)")
     out.append("Instagram:")
     out += [f"  {cid} (queued)" for cid in state["instagram_queue"]]
@@ -1041,12 +1339,21 @@ def _cmd_preview(job: str, home: Path = HOME, data: Path = DATA, gemini=autopost
     return "\n".join(notes + [preview(job, state, config, data=data, home=home)])
 
 
-def _cmd_add(url: str) -> None:
+def _cmd_add(url: str, campaign: str = "") -> None:
     scratch = {"jobs": {}}
     config, known = load_config(), load_state()
     job = add_video(url, scratch, config, say=print, known=known)
+    if campaign:
+        scratch["jobs"][job]["campaign"] = campaign
+
+    def record(s, c):
+        s["jobs"][job] = scratch["jobs"][job]
+        if bot_configured(HOME):
+            s.setdefault("bot_events", []).append({"kind": "added", "text": (
+                f"Added: {scratch['jobs'][job].get('title') or job}"
+                + (f" (campaign {campaign})" if campaign else "") + ". Clips are being made.")})
     try:
-        _mutate_state(HOME, lambda s, c: s["jobs"].update({job: scratch["jobs"][job]}))
+        _mutate_state(HOME, record)
     except Exception as e:
         raise RuntimeError(f"Job {job} was made but not recorded ({e}); "
                            f"run: autopost.py adopt {job}") from e
@@ -1055,6 +1362,185 @@ def _cmd_add(url: str) -> None:
     else:
         print(f"Added job {job}. When clips are ready: autopost.py preview {job}, "
               f"then autopost.py approve {job}")
+
+
+NPX = "npx.cmd" if os.name == "nt" else "npx"
+NPM = "npm.cmd" if os.name == "nt" else "npm"
+GENERATED_TOML = "wrangler.generated.toml"
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        v = json.loads(path.read_text(encoding="utf-8"))
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _platform_secrets(home: Path) -> dict[str, str]:
+    """Every Worker secret the laptop files can supply; absent platforms are simply left out."""
+    out: dict[str, str] = {}
+    ig = _read_json(home / "instagram.json")
+    if ig.get("access_token") and ig.get("user_id"):
+        out["IG_TOKEN"], out["IG_USER_ID"] = ig["access_token"], str(ig["user_id"])
+    client = _read_json(home / "client_secret.json")
+    client = client.get("installed") or client.get("web") or {}
+    refresh = _read_json(home / "youtube_token.json").get("refresh_token")
+    if client.get("client_id") and client.get("client_secret") and refresh:
+        out["YT_CLIENT_ID"], out["YT_CLIENT_SECRET"], out["YT_REFRESH_TOKEN"] = (
+            client["client_id"], client["client_secret"], refresh)
+    gem = autopost_gemini.load_key(home)
+    if gem:
+        out["GEMINI_KEY"] = gem
+    return out
+
+
+def _tool_env(home: Path, root: Path) -> dict:
+    """Keep npm's cache, wrangler's login/config and its logs on this drive, and send no metrics.
+    Secrets are never put in here: they travel over stdin only."""
+    wr = Path(home)
+    env = {**os.environ, "NPM_CONFIG_CACHE": str(root / "bot" / ".npm-cache"),
+           "XDG_CONFIG_HOME": str(wr / "wrangler-home"), "WRANGLER_LOG_PATH": str(wr / "wrangler-logs"),
+           "WRANGLER_SEND_METRICS": "false"}
+    for k in ("XDG_CONFIG_HOME", "WRANGLER_LOG_PATH"):
+        Path(env[k]).mkdir(parents=True, exist_ok=True)
+    return env
+
+
+def _save_bot(home: Path, **fields) -> None:
+    """Merge into bot.json (kept even when setup stops half way, so a re-run resumes)."""
+    _write_json_atomic(home / "bot.json", {**_read_json(home / "bot.json"), **fields})
+
+
+def _kv_namespace(run_cmd, home: Path, root: Path) -> str:
+    kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root), "capture_output": True, "text": True}
+    r = run_cmd([NPX, "wrangler", "kv", "namespace", "create", "AUTOPOST"], **kw)
+    out = (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")
+    if r.returncode == 0:
+        m = re.search(r'"?id"?\s*[=:]\s*"([0-9a-fA-F]{32})"', out)
+        if not m:
+            raise RuntimeError("could not find the KV namespace id in wrangler's output")
+        return m.group(1)
+    if "already exists" not in out.lower():
+        raise RuntimeError(f"creating the KV namespace failed (exit {r.returncode})")
+    # a lost kv_id: the namespace exists from an earlier run, so find it by title
+    r = run_cmd([NPX, "wrangler", "kv", "namespace", "list"], **kw)
+    try:
+        found = [n for n in json.loads(r.stdout or "[]") if str(n.get("title", "")).endswith("AUTOPOST")]
+    except (ValueError, AttributeError):
+        found = []
+    if r.returncode != 0 or not found or not found[0].get("id"):
+        raise RuntimeError("the KV namespace already exists but could not be found with `kv namespace list`")
+    return found[0]["id"]
+
+
+def _wrangler(run_cmd, root: Path, step: str, *argv: str, stdin: str | None = None,
+              capture: bool = True, home: Path | None = None) -> str:
+    """Runs a command in bot/. Failures name the step only: output may hold secrets."""
+    kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root)}
+    if capture:
+        kw.update(capture_output=True, text=True)
+    if stdin is not None:
+        kw["input"] = stdin
+    r = run_cmd(list(argv), **kw)
+    if r.returncode != 0:
+        raise RuntimeError(f"{step} failed (exit {r.returncode})")
+    return (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "") if capture else ""
+
+
+def _bulk(run_cmd, home: Path, root: Path, secrets_: dict) -> None:
+    # secrets go over stdin: never in argv (visible to other processes) or in a temp file
+    _wrangler(run_cmd, root, "pushing secrets", NPX, "wrangler", "secret", "bulk",
+              "--config", GENERATED_TOML, stdin=json.dumps(secrets_), home=home)
+
+
+def push_bot_secrets(home: Path, root: Path, run_cmd=subprocess.run) -> None:
+    cfg = autopost_bot.load(home)
+    token = _read_text(home / "telegram_token.txt")
+    if not cfg or not token or not cfg.get("webhook_secret"):
+        raise RuntimeError("bot is not set up: run connect-telegram")
+    _bulk(run_cmd, home, root, {"TELEGRAM_TOKEN": token, "WEBHOOK_SECRET": cfg["webhook_secret"],
+                          "LAPTOP_SECRET": cfg["secret"], **_platform_secrets(home)})
+
+
+def _telegram(http, token: str, method: str, body: dict | None = None) -> dict:
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}", method="POST",
+        data=json.dumps(body or {}).encode("utf-8"), headers={"Content-Type": "application/json"})
+    try:
+        if http is None:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+        else:
+            raw = http(req)
+        out = json.loads(raw)
+    except urllib.error.HTTPError as e:  # the URL holds the token: report the status only
+        raise RuntimeError(f"Telegram {method} failed (HTTP {e.code})") from None
+    except Exception as e:
+        raise RuntimeError(f"Telegram {method} failed ({type(e).__name__})") from None
+    if not out.get("ok"):
+        raise RuntimeError(f"Telegram {method} was refused")
+    return out
+
+
+def connect_telegram(home: Path, root: Path, run_cmd=subprocess.run, http=None, say=print) -> int:
+    try:
+        token = _read_text(home / "telegram_token.txt")
+        if not token:
+            raise RuntimeError(f"Save the BotFather token in {home / 'telegram_token.txt'} first")
+        _telegram(http, token, "getMe")
+        say("Telegram token is valid.")
+        old = _read_json(home / "bot.json")  # a re-run resumes: same secrets, same KV namespace
+        laptop_secret = old.get("secret") or secrets.token_urlsafe(32)
+        webhook_secret = old.get("webhook_secret") or secrets.token_urlsafe(32)
+        pair_code = f"{secrets.randbelow(10 ** 6):06d}"
+        _save_bot(home, secret=laptop_secret, webhook_secret=webhook_secret)
+        say("Installing the bot's packages...")
+        _wrangler(run_cmd, root, "npm install", NPM, "install", "--cache", ".npm-cache", home=home)
+        if not _whoami_ok(run_cmd, home, root):
+            say("Signing in to Cloudflare: a browser window will open.")
+            _wrangler(run_cmd, root, "wrangler login", NPX, "wrangler", "login", capture=False, home=home)
+        kv_id = old.get("kv_id")
+        if not kv_id:
+            kv_id = _kv_namespace(run_cmd, home, root)
+            _save_bot(home, kv_id=kv_id)  # right away: a failure below must not lose it
+        template = (root / "bot" / "wrangler.template.toml").read_text(encoding="utf-8")
+        (root / "bot" / GENERATED_TOML).write_text(template.replace("__KV_ID__", kv_id), encoding="utf-8")
+        say("Deploying the bot to Cloudflare...")
+        out = _wrangler(run_cmd, root, "wrangler deploy", NPX, "wrangler", "deploy", "--config",
+                        GENERATED_TOML, home=home)
+        m = re.search(r"https://[A-Za-z0-9.-]+\.workers\.dev", out)
+        if not m:
+            raise RuntimeError("could not find the workers.dev address in wrangler's output")
+        worker_url = m.group(0)
+        _bulk(run_cmd, home, root, {"TELEGRAM_TOKEN": token, "WEBHOOK_SECRET": webhook_secret,
+                                    "LAPTOP_SECRET": laptop_secret, "PAIR_CODE": pair_code,
+                                    **_platform_secrets(home)})
+        # the Worker now holds these secrets: bot.json must match even if setWebhook fails
+        _save_bot(home, worker_url=worker_url, secret=laptop_secret, webhook_secret=webhook_secret,
+                  kv_id=kv_id)
+        _telegram(http, token, "setWebhook", {"url": f"{worker_url}/telegram", "secret_token": webhook_secret,
+                                              "allowed_updates": ["message"]})
+    except Exception as e:
+        say(f"connect-telegram failed: {e}")
+        return 1
+    say(f"Bot deployed at {worker_url}")
+    say(f"Last step: open Telegram and send  /start {pair_code}  to @SnipXClipsBot")
+    return 0
+
+
+def _whoami_ok(run_cmd, home: Path, root: Path) -> bool:
+    r = run_cmd([NPX, "wrangler", "whoami"], cwd=str(root / "bot"), env=_tool_env(home, root),
+                capture_output=True, text=True)
+    out = ((getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")).lower()
+    return r.returncode == 0 and "not authenticated" not in out
 
 
 TASK_NAME = "NeonClipping Autopost"
@@ -1079,7 +1565,8 @@ def _cmd_install_task() -> int:
 
 
 HELP = """usage: autopost.py <command>
-  add <url>               download a video, make clips, schedule them
+  add <url> [--campaign NAME]
+                          download a video, make clips, schedule them
   adopt <job>             take over a clip job you already made by hand
   preview <job>           show what would post, and when
   approve <job>           allow a job to post (the first approve turns review off)
@@ -1090,17 +1577,27 @@ HELP = """usage: autopost.py <command>
   connect-instagram <token>
                           token = long-lived Facebook user access token from Graph API
                           Explorer, extended in the Access Token Debugger
+  connect-telegram        deploy the Telegram bot to Cloudflare and pair it
   resume-youtube          resume after a YouTube lock is cleared
   install-task            run every 15 minutes with Task Scheduler"""
 
 ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1,
         "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0,
-        "install-task": 0}
+        "install-task": 0, "connect-telegram": 0}
 
 
-def _dispatch(cmd: str, args: list[str]) -> int:
+def _repush_secrets() -> None:
+    if bot_configured(HOME):
+        try:
+            push_bot_secrets(HOME, ROOT)
+            print("Updated the Telegram bot's credentials.")
+        except Exception as e:
+            print(f"Could not update the Telegram bot's credentials ({e}); run connect-telegram.")
+
+
+def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     if cmd == "add":
-        _cmd_add(args[0])
+        _cmd_add(args[0], campaign)
     elif cmd == "adopt":
         _mutate_state(HOME, lambda s, c: adopt(args[0], s, c))
         print(f"Adopted job {args[0]}.")
@@ -1122,8 +1619,12 @@ def _dispatch(cmd: str, args: list[str]) -> int:
         print("\n".join(sorted(files_to_keep(state, config, home=HOME))))
     elif cmd == "connect-youtube":
         print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
+        _repush_secrets()
     elif cmd == "connect-instagram":
         print(f"Connected to Instagram account: {autopost_instagram.connect(HOME, args[0])}")
+        _repush_secrets()
+    elif cmd == "connect-telegram":
+        return connect_telegram(HOME, ROOT)
     else:
         return _cmd_install_task()
     return 0
@@ -1133,12 +1634,19 @@ def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:  # pythonw has no console streams
             stream.reconfigure(encoding="utf-8", errors="replace")
-    cmd, args = (argv[0] if argv else ""), argv[1:]
+    cmd, args, campaign = (argv[0] if argv else ""), list(argv[1:]), ""
+    if cmd == "add" and "--campaign" in args:
+        i = args.index("--campaign")
+        campaign = " ".join(args[i + 1:]).strip()  # an unquoted multi-word name still works
+        args = args[:i]
+        if not campaign:
+            print(HELP)
+            return 2
     if ARGS.get(cmd) != len(args):
         print(HELP)
         return 2
     try:
-        return _dispatch(cmd, args)
+        return _dispatch(cmd, args, campaign)
     except DamagedFile as e:
         print(e)
     except KeyError as e:

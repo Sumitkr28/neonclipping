@@ -1,9 +1,12 @@
+import json
 import contextlib
 import io
 import unittest
 from datetime import datetime, timezone
 
 import autopost
+import autopost_bot
+from unittest import mock
 import autopost_instagram
 import autopost_youtube
 from tests.test_autopost import Base
@@ -319,7 +322,10 @@ class TestPrepare(Run):
     def setUp(self):
         super().setUp()
         self.home.mkdir(parents=True, exist_ok=True)
-        (self.home / "bot.json").write_text("{}")
+        (self.home / "bot.json").write_text(json.dumps({"worker_url": "https://w", "secret": "s"}))
+        p = mock.patch("autopost_bot.sync", side_effect=autopost_bot.BotError("offline", transient=True))
+        p.start()  # no network in tests: the end-of-run bot sync fails fast and is isolated
+        self.addCleanup(p.stop)
 
     def post(self, cid, viral, at, **extra):
         (self.data / f"{cid}.mp4").write_bytes(b"x")
