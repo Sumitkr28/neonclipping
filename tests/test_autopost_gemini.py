@@ -73,7 +73,11 @@ class WriteTitlesTests(GeminiBase):
         self.assertTrue(req.full_url.endswith("/models/gemini-4-hydrogen:generateContent"))
         self.assertEqual(req.get_header("X-goog-api-key"), "SECRETKEY")
         body = json.loads(req.data)
-        self.assertEqual(body["generationConfig"], {"responseMimeType": "application/json", "temperature": 0.7})
+        cfg = body["generationConfig"]
+        self.assertEqual((cfg["responseMimeType"], cfg["temperature"]), ("application/json", 0.7))
+        self.assertEqual(cfg["responseSchema"]["required"], ["clips"])
+        self.assertEqual(cfg["responseSchema"]["properties"]["clips"]["items"]["required"],
+                         ["id", "title", "hook"])
         prompt = body["contents"][0]["parts"][0]["text"]
         self.assertIn("Epic gaming moment", prompt)
         self.assertIn("x" * 1500, prompt)
@@ -86,6 +90,15 @@ class WriteTitlesTests(GeminiBase):
             _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, http)
             self.assertEqual(model, "gemini-3.8-flash")
             self.assertEqual(len(http.reqs), 2)
+
+    def test_bare_list_reply_parses_and_junk_falls_through(self):
+        items = [{"id": "a", "title": "T", "hook": "H"}]
+        bare = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(items)}]}}]}).encode()
+        out, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(bare))
+        self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H"}}, "gemini-4-hydrogen"))
+        junk = json.dumps({"candidates": [{"content": {"parts": [{"text": "[1, 2]"}]}}]}).encode()
+        _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(junk, bare))
+        self.assertEqual(model, "gemini-3.8-flash")
 
     def test_unknown_model_404_and_default_chain(self):
         self.assertEqual(G.MODELS_DEFAULT, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"])

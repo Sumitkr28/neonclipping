@@ -8,6 +8,10 @@ MODELS_DEFAULT = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lit
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 SPOKEN_CAP = 1500
 REQUEST_TIMEOUT = 45
+_STR = {"type": "STRING"}
+RESPONSE_SCHEMA = {"type": "OBJECT", "required": ["clips"], "properties": {"clips": {
+    "type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "title", "hook"],
+                               "properties": {"id": _STR, "title": _STR, "hook": _STR}}}}}
 FALL_THROUGH_CODES = {404, 429, 500, 503}  # 404: retired model id
 FALL_THROUGH_STATUS = {"UNAVAILABLE", "RESOURCE_EXHAUSTED"}
 KEY_REJECTED = "Gemini key rejected: save a valid key in data\\autopost\\gemini_key.txt"
@@ -58,7 +62,8 @@ def _error_of(raw: bytes):
 def _ask(http, key, model, prompt) -> dict:
     """One model's parsed answer, or GeminiError(transient=True) when the next model should be tried."""
     body = {"contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7}}
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7,
+                                 "responseSchema": RESPONSE_SCHEMA}}
     req = urllib.request.Request(
         ENDPOINT.format(model=model), data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key})
@@ -87,7 +92,9 @@ def _ask(http, key, model, prompt) -> dict:
             raise GeminiError(KEY_REJECTED)
         raise GeminiError(f"Gemini error {code}: {msg[:200]}")
     try:
-        clips = json.loads(out["candidates"][0]["content"]["parts"][0]["text"])["clips"]
+        clips = json.loads(out["candidates"][0]["content"]["parts"][0]["text"])
+        if isinstance(clips, dict):  # models sometimes answer with a bare list anyway
+            clips = clips["clips"]
         return {str(c["id"]): {"title": str(c["title"]), "hook": str(c["hook"])} for c in clips}
     except (KeyError, IndexError, TypeError, ValueError):
         raise GeminiError(f"{model}: reply was not the expected JSON", transient=True) from None
