@@ -43,9 +43,12 @@ async function queue(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const yt = (snap.scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
-  const ig = [...plan].sort((a, b) => a.slot_utc.localeCompare(b.slot_utc));
+  const okSlot = (s) => Number.isFinite(new Date(s.slot_utc).getTime());
+  const bad = plan.filter((s) => !okSlot(s));
+  const ig = plan.filter(okSlot).sort((a, b) => new Date(a.slot_utc) - new Date(b.slot_utc));
   const out = ["▶️ YouTube", ...(yt.length ? yt.map((s) => `${ist(s.publish_at)} - ${s.title || s.clip}`) : ["none scheduled"]),
-    "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${s.title || s.clip}`) : ["none planned"])];
+    "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${s.title || s.clip}`) : ["none planned"]),
+    ...bad.map((s) => `invalid time - ${s.title || s.clip}`)];
   return out.join("\n");
 }
 
@@ -76,7 +79,7 @@ async function resume(env, now, youtube) {
   const rs = await getJSON(env, KEYS.reschedule, []);
   for (const x of r.reschedule) if (!rs.some((y) => y.video_id === x.video_id)) rs.push(x);
   await putIfChanged(env, KEYS.reschedule, rs);
-  return `▶️ Resumed: ${r.restored} YouTube Shorts restored, ${r.reschedule.length} to re-slot when the laptop is on`;
+  return `▶️ Resumed: ${r.restored} YouTube Shorts restored, ${r.reschedule.length} to re-slot when the laptop is on${(r.remaining || []).length ? `, ${r.remaining.length} could not be restored yet (retrying automatically)` : ""}`;
 }
 
 export async function dispatch(env, name, args, now, deps = { youtube: youtubeMod, analysis: analysisMod }) {

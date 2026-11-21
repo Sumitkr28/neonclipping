@@ -16,6 +16,7 @@ export function fakeFetch(routes = []) {
     for (const [m, h] of routes) {
       if (typeof m === "string" ? String(url).includes(m) : m.test(String(url))) {
         const out = typeof h === "function" ? h(String(url), body) : h;
+        if (out && out._raw !== undefined) return new Response(out._raw, { status: out._status || 200 });
         return new Response(JSON.stringify(out ?? { ok: true }), { status: 200 });
       }
     }
