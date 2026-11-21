@@ -2,7 +2,7 @@ export const KEYS = {
   chat_id: "chat_id", snapshot: "snapshot", last_sync: "last_sync", commands: "commands",
   ig_plan: "ig_plan", ig_results: "ig_results", ig_done: "ig_done", paused: "paused",
   held: "held", reschedule: "reschedule", alerts: "alerts", summary_sent: "summary_sent",
-  trending: "trending", views: (day) => `views:${day}`,
+  trending: "trending", fb_reupload: "fb_reupload", views: (day) => `views:${day}`,
 };
 
 export async function getJSON(env, key, fallback) {

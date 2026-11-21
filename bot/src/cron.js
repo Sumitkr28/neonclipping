@@ -1,13 +1,15 @@
 import { KEYS, getJSON, putIfChanged } from "./store.js";
 import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
+import * as fb from "./facebook.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
-const IG_VIEWS_PER_TICK = 20;
+const IG_VIEWS_PER_TICK = 10;
+const FB_VIEWS_PER_TICK = 10;
 const YT_BATCHES = 3;     // ids per tick capped at 150 -> <= 3 fetches + 1 token
 const RETRY_BATCH = 4;    // held videos retried per tick (<= 1 token + 4 updates)
-// worst case: 6 (publish) + 5 (retry) + 4 (youtube) + 20 (insights) + <=5 Telegram sends = 40
+// worst case: 6 (publish) + 5 (retry) + 4 (youtube) + 10 (instagram insights) + 10 (facebook insights) + <=5 Telegram sends = 40
 
 const istDate = (d) => new Date(d.getTime() + 330 * MIN).toISOString().slice(0, 10);
 const istTime = (d) => new Date(d.getTime() + 330 * MIN).toISOString().slice(11, 16);
@@ -131,20 +133,21 @@ async function blockedAlerts(env, now, notify) {
   if (changed) await putIfChanged(env, KEYS.alerts, alerts);
 }
 
-// views:<IST date> = {<clip>: {youtube: n|null, instagram: n|null}}, merged across ticks.
+// views:<IST date> = {<clip>: {youtube: n|null, instagram: n|null, facebook: n|null}}, merged across ticks.
 // A clip with an entry is done; pending clips are taken in order until the per-tick caps.
 async function viewsSnapshot(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
   const cutoff = now.getTime() - 14 * 24 * HOUR;
-  const posts = (snap.posts || []).filter((p) => p.clip && Math.max(new Date(p.youtube_at || 0), new Date(p.instagram_at || 0)) >= cutoff);
+  const posts = (snap.posts || []).filter((p) => p.clip && Math.max(new Date(p.youtube_at || 0), new Date(p.instagram_at || 0), new Date(p.facebook_at || 0)) >= cutoff);
   const key = KEYS.views(istDate(now));
   const v = await getJSON(env, key, {});
-  const sel = []; let igN = 0, ytN = 0;
+  const sel = []; let igN = 0, ytN = 0, fbN = 0;
   for (const p of posts) {
     if (p.clip in v) continue;
     const i = p.instagram_id ? 1 : 0, y = p.youtube_id ? 1 : 0;
-    if (igN + i > IG_VIEWS_PER_TICK || ytN + y > 50 * YT_BATCHES) break;
-    igN += i; ytN += y; sel.push(p);
+    const f = p.facebook_id ? 1 : 0;
+    if (igN + i > IG_VIEWS_PER_TICK || fbN + f > FB_VIEWS_PER_TICK || ytN + y > 50 * YT_BATCHES) break;
+    igN += i; ytN += y; fbN += f; sel.push(p);
   }
   if (!sel.length) return;
   const ytIds = sel.map((p) => p.youtube_id).filter(Boolean);
@@ -156,7 +159,9 @@ async function viewsSnapshot(env, now) {
   for (const p of sel) {
     let instagram = null;
     if (p.instagram_id && env.IG_TOKEN) instagram = (await guard(() => ig.insightsViews(env, p.instagram_id))) ?? null;
-    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram };
+    let facebook = null;
+    if (p.facebook_id && env.IG_TOKEN) facebook = (await guard(() => fb.reelViews(env, p.facebook_id))) ?? null;
+    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram, facebook };
   }
   const first = await putIfChanged(env, key, v);
   // ponytail: no KV list in the fakes; drop days 31-33 back when a day's snapshot is first written
@@ -185,7 +190,7 @@ async function retryHeld(env, now, notify) {
   const remaining = untouched.concat(failed);
   await putIfChanged(env, KEYS.held, remaining);
   const rs = await getJSON(env, KEYS.reschedule, []);
-  for (const x of r.reschedule) if (!rs.some((y) => y.video_id === x.video_id)) rs.push(x);
+  for (const x of r.reschedule) if (!rs.some((y) => y.video_id === x.video_id)) rs.push({ ...x, publish_at: (retry.find((h) => h.video_id === x.video_id) || {}).publish_at });
   await putIfChanged(env, KEYS.reschedule, rs);
   if (!remaining.length) await notify(`▶️ Held Shorts handled: ${r.restored} restored, ${r.reschedule.length} to re-slot when the laptop is on`);
 }
@@ -196,8 +201,10 @@ async function summary(env, now, notify) {
   const snap = await getJSON(env, KEYS.snapshot, {});
   const views = await getJSON(env, KEYS.views(today), {});
   const posts = snap.posts || [];
-  const todays = posts.filter((p) => (p.youtube_at && istDate(new Date(p.youtube_at)) === today) || (p.instagram_at && istDate(new Date(p.instagram_at)) === today));
-  const total = Object.values(views).reduce((a, x) => a + (x.youtube || 0) + (x.instagram || 0), 0);
+  const todays = posts.filter((p) => (p.youtube_at && istDate(new Date(p.youtube_at)) === today) || (p.instagram_at && istDate(new Date(p.instagram_at)) === today) || (p.facebook_at && istDate(new Date(p.facebook_at)) === today));
+  const by = (k) => Object.values(views).reduce((a, x) => a + (x[k] || 0), 0);
+  const yv = by("youtube"), iv = by("instagram"), fv = by("facebook");
+  const total = yv + iv + fv;
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
@@ -210,7 +217,7 @@ async function summary(env, now, notify) {
   const ls = await getJSON(env, KEYS.last_sync, null);
   const seen = ls ? `${istTime(new Date(ls))} IST (${Math.round((now - new Date(ls)) / HOUR)}h ago)` : "never";
   await notify(`🌙 Daily summary
-Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total}\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
+Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (YouTube ${yv}, Instagram ${iv}, Facebook ${fv})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 

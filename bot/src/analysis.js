@@ -9,11 +9,11 @@ const defaults = { youtube: youtubeMod, instagram: instagramMod, gemini: geminiM
 const istDay = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(d));
 const istTime = (iso) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 const n = (x) => (x || 0).toLocaleString("en-US");
-const postedAt = (p) => [p.youtube_at, p.instagram_at].filter(Boolean).sort()[0];
+const postedAt = (p) => [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0];
 const ytLink = (id) => `https://youtube.com/shorts/${id}`;
 const money = (x) => `$${x.toFixed(2)}`;
 
-// KV views:<IST day> = { "<clip>": {youtube: number|null, instagram: number|null} } (cumulative views that day).
+// KV views:<IST day> = { "<clip>": {youtube: number|null, instagram: number|null, facebook: number|null} } (cumulative views that day).
 // Newest known value per clip from the last 8 daily snapshots.
 async function latestViews(env, now) {
   const out = {};
@@ -21,20 +21,20 @@ async function latestViews(env, now) {
   return out;
 }
 
-const total = (p) => (p.yt || 0) + (p.ig || 0);
+const total = (p) => (p.yt || 0) + (p.ig || 0) + (p.fb || 0);
 const recent = (posts, now, ms) => posts.filter((p) => { const t = postedAt(p); return t && now - new Date(t) <= ms; });
 
 async function load(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
   const views = await latestViews(env, now);
-  const posts = (snap.posts || []).map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null }));
+  const posts = (snap.posts || []).map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
   return { snap, posts, campaigns: snap.campaigns || [] };
 }
 
 function payout(p, c) {
   let sum = 0;
   for (const plat of c.platforms || []) {
-    const v = (plat === "youtube" ? p.yt : plat === "instagram" ? p.ig : 0) || 0;
+    const v = (plat === "youtube" ? p.yt : plat === "instagram" ? p.ig : plat === "facebook" ? p.fb : 0) || 0;
     if (v >= (c.min_views || 0)) sum += Math.min(v / 1000 * (c.rate_per_1k || 0), c.max_payout ?? Infinity);
   }
   return sum;
@@ -68,6 +68,7 @@ export const COMMANDS = {
       "Views (clips posted today / last 7 days)",
       `YouTube: ${n(sum(day, "yt"))} / ${n(sum(week, "yt"))}`,
       `Instagram: ${n(sum(day, "ig"))} / ${n(sum(week, "ig"))}`,
+      `Facebook: ${n(sum(day, "fb"))} / ${n(sum(week, "fb"))}`,
     ];
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null)) out.push("Instagram views need reconnecting with insights permission");
@@ -84,7 +85,8 @@ export const COMMANDS = {
     return [`Top clips, last ${label}`, ...best.map((p, i) =>
       [`${i + 1}. ${p.title || p.clip} - ${n(total(p))} views`,
         `   YouTube ${n(p.yt)}${p.youtube_id ? ` ${ytLink(p.youtube_id)}` : ""}`,
-        `   Instagram ${n(p.ig)}${p.instagram_link ? ` ${p.instagram_link}` : ""}`].join("\n"))].join("\n");
+        `   Instagram ${n(p.ig)}${p.instagram_link ? ` ${p.instagram_link}` : ""}`,
+        `   Facebook ${n(p.fb)}`].join("\n"))].join("\n");
   },
 
   async report(env, args, now) {
@@ -95,13 +97,13 @@ export const COMMANDS = {
     for (let i = 7; i >= 0; i--) {
       const day = istDay(now - i * DAY);
       const d = await getJSON(env, KEYS.views(day), null);
-      if (d) sums.push([day, Object.values(d).reduce((s, v) => s + (v.youtube || 0) + (v.instagram || 0), 0)]);
+      if (d) sums.push([day, Object.values(d).reduce((s, v) => s + (v.youtube || 0) + (v.instagram || 0) + (v.facebook || 0), 0)]);
     }
     if (sums.length < 2) out.push("not enough snapshots yet");
     else for (let i = 1; i < sums.length; i++) out.push(`${sums[i][0].slice(5)}: +${n(Math.max(0, sums[i][1] - sums[i - 1][1]))}`);
 
     const slots = {};
-    for (const p of wk) for (const [at, v] of [[p.youtube_at, p.yt], [p.instagram_at, p.ig]]) {
+    for (const p of wk) for (const [at, v] of [[p.youtube_at, p.yt], [p.instagram_at, p.ig], [p.facebook_at, p.fb]]) {
       if (at && v != null) (slots[istTime(at)] ||= []).push(v);
     }
     const avg = Object.entries(slots).map(([t, a]) => [t, a.reduce((s, x) => s + x, 0) / a.length, a.length]).sort((a, b) => b[1] - a[1]);
@@ -138,7 +140,7 @@ export const COMMANDS = {
     if (!q) return "Usage: /ask <question>";
     const { posts, campaigns } = await load(env, now);
     // explicit allow-list of fields: nothing from env can reach the prompt
-    const rows = posts.map((p) => ({ title: p.title, campaign: p.campaign, youtube_at: p.youtube_at, instagram_at: p.instagram_at, youtube_views: p.yt, instagram_views: p.ig }));
+    const rows = posts.map((p) => ({ title: p.title, campaign: p.campaign, youtube_at: p.youtube_at, instagram_at: p.instagram_at, youtube_views: p.yt, instagram_views: p.ig, facebook_at: p.facebook_at, facebook_views: p.fb }));
     let ctx;
     while ((ctx = JSON.stringify({ now: now.toISOString(), posts: rows, campaigns })).length > 30000 && rows.length) rows.pop();
     return deps.gemini.answer(env, q, ctx);

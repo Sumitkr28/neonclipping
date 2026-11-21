@@ -136,7 +136,7 @@ test("test_pause_holds_and_resume_restores", async () => {
   assert.match(r2, /1 YouTube/);
   assert.equal(await e.KV.get("paused"), "false");
   assert.deepEqual(JSON.parse(await e.KV.get("held")), []);
-  assert.deepEqual(JSON.parse(await e.KV.get("reschedule")), [{ video_id: "v1", clip: "a" }]);
+  assert.deepEqual(JSON.parse(await e.KV.get("reschedule")), [{ video_id: "v1", clip: "a", publish_at: "2026-11-23T10:00:00Z" }]);
 });
 
 test("test_queued_commands", async () => {

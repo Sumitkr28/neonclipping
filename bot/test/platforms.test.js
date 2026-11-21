@@ -126,16 +126,16 @@ test("test_views_snapshot_spreads_subrequests", async () => {
   const posts = Array.from({ length: 60 }, (_, i) => ({ clip: `c${i}`, instagram_id: `m${i}`, instagram_at: iso(NOW - 86400000) }));
   await put(e, "snapshot", { posts });
   const per = [];
-  for (let t = 0; t < 4; t++) {
+  for (let t = 0; t < 7; t++) {
     const f = fakeFetch([["insights", { data: [{ values: [{ value: 5 }] }] }]]);
     await run(e, f);
     assert.ok(f.calls.length <= 40);
     per.push(f.calls.filter((c) => c.url.includes("insights")).length);
   }
-  assert.deepEqual(per, [20, 20, 20, 0]);
+  assert.deepEqual(per, [10, 10, 10, 10, 10, 10, 0]);
   const v = await getJSON(e, "views:2026-11-22", {});
   assert.equal(Object.keys(v).length, 60);
-  assert.deepEqual(v.c0, { youtube: null, instagram: 5 });
+  assert.deepEqual(v.c0, { youtube: null, instagram: 5, facebook: null });
 });
 
 test("test_blocked_alert_dedup", async () => {
@@ -196,7 +196,7 @@ test("test_views_shape_youtube_and_merge", async () => {
   await put(e, "snapshot", { posts: [{ clip: "a", youtube_id: "y1", youtube_at: iso(NOW - 86400000) }, { clip: "b", youtube_id: "y2", youtube_at: iso(NOW - 86400000) }] });
   await put(e, "views:2026-11-22", { old: { youtube: 1, instagram: null } });
   await run(e, fakeFetch([["oauth2", { access_token: "a" }], ["part=statistics", { items: [{ id: "y1", statistics: { viewCount: "9" } }] }]]));
-  assert.deepEqual(await getJSON(e, "views:2026-11-22", {}), { old: { youtube: 1, instagram: null }, a: { youtube: 9, instagram: null }, b: { youtube: null, instagram: null } });
+  assert.deepEqual(await getJSON(e, "views:2026-11-22", {}), { old: { youtube: 1, instagram: null }, a: { youtube: 9, instagram: null, facebook: null }, b: { youtube: null, instagram: null, facebook: null } });
 });
 
 const HTML502 = { _raw: "<html>bad gateway</html>", _status: 502 };

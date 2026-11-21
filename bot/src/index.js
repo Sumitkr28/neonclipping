@@ -45,13 +45,28 @@ export async function handleSync(env, body, now) {
     await putIfChanged(env, KEYS.ig_plan, body.ig_plan.filter((p) => !ids.has(p.container_id) && !clips.has(p.clip)));
   }
 
-  // reschedule: keep until the laptop shows the video scheduled in the future again
+  // reschedule: keep until the snapshot shows the video at a future time LATER than the original publish_at
+  // (the laptop's snapshot may still list the old time right after resume)
   const sched = new Map(((body.snapshot && body.snapshot.scheduled) || []).map((s) => [s.video_id, s.publish_at]));
-  const reschedule = (await getJSON(env, KEYS.reschedule, [])).filter((r) => !(sched.has(r.video_id) && new Date(sched.get(r.video_id)) > new Date(nowIso)));
+  const moved = (r) => {
+    if (!sched.has(r.video_id)) return false;
+    const t = new Date(sched.get(r.video_id)).getTime();
+    return t > new Date(nowIso).getTime() && (!r.publish_at || t > new Date(r.publish_at).getTime());
+  };
+  const reschedule = (await getJSON(env, KEYS.reschedule, [])).filter((r) => !moved(r));
   await putIfChanged(env, KEYS.reschedule, reschedule);
 
+  // fb_reupload: keep until the laptop shows the clip scheduled on Facebook in the future again
+  // The snapshot may still list the Reel we deleted: only a different video_id or a later publish_at counts as re-uploaded.
+  const fbSched = ((body.snapshot && body.snapshot.fb_scheduled) || []).filter((s) => new Date(s.publish_at) > new Date(nowIso));
+  const reuploaded = (r) => fbSched.some((s) => s.clip === r.clip && (r.video_id || r.publish_at
+    ? (r.video_id && s.video_id !== r.video_id) || (r.publish_at && new Date(s.publish_at) > new Date(r.publish_at))
+    : true));
+  const fb_reupload = (await getJSON(env, KEYS.fb_reupload, [])).filter((r) => !reuploaded(r));
+  await putIfChanged(env, KEYS.fb_reupload, fb_reupload);
+
   return {
-    commands, ig_results: results,
+    commands, ig_results: results, fb_reupload,
     paused: (await getJSON(env, KEYS.paused, false)) === true,
     held: await getJSON(env, KEYS.held, []),
     reschedule,
