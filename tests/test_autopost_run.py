@@ -54,6 +54,12 @@ class FakeInstagram:
     def refresh_if_needed(self, home, now, http=None):
         return False
 
+    def prepare_reel(self, home, path, caption, http=None, sleep=None):
+        if self.fail:
+            raise self.fail("boom")
+        self.prepared = getattr(self, "prepared", []) + [path.stem]
+        return f"ct_{path.stem}"
+
     def post_reel(self, home, path, caption, http=None, sleep=None):
         if self.fail:
             raise self.fail("boom")
@@ -82,12 +88,12 @@ class Run(Base):
 
 
 class TestRun(Run):
-    def test_run_uploads_five_and_queues_top3_for_instagram(self):
+    def test_run_uploads_six_and_queues_top3_for_instagram(self):
         self.six_clips()
         _, st = self.go()
-        self.assertEqual(len(self.yt.uploads), 5)
-        self.assertEqual(st["instagram_queue"], ["c5", "c4", "c3"])
-        self.assertEqual(len(st["youtube_slots"]), 5)
+        self.assertEqual(len(self.yt.uploads), 6)
+        self.assertEqual(st["instagram_queue"], ["c5", "c4", "c3", "c0"])  # c0 lands on the next ET day
+        self.assertEqual(len(st["youtube_slots"]), 6)
         self.assertEqual(st["posts"]["c5"]["youtube"]["video_id"], "vid1")
 
     def test_run_pauses_youtube_when_locked_and_instagram_continues(self):
@@ -162,7 +168,7 @@ class TestRun(Run):
     def test_corrupt_instagram_config_does_not_stop_youtube(self):
         self.six_clips()
         log, _ = self.go(ig=FakeInstagram(load_error=ValueError("bad json")))
-        self.assertEqual(len(self.yt.uploads), 5)
+        self.assertEqual(len(self.yt.uploads), 6)
         self.assertTrue(any(l.startswith("Instagram unavailable") for l in log))
 
     def test_unexpected_crash_is_logged_then_raised_and_lock_released(self):
@@ -203,7 +209,7 @@ class TestRun(Run):
         self.assertEqual(st["skipped"], {})
         self.assertFalse(st.get("attempts"))
         _, st = self.go()
-        self.assertEqual(len(self.yt.uploads), 5)
+        self.assertEqual(len(self.yt.uploads), 6)
 
     def test_instagram_network_error_counts_no_attempt(self):
         self.queue_one("c1", 0, 40)
@@ -250,7 +256,7 @@ class TestRun(Run):
         second = [u[0] for u in self.yt.uploads]
         self.assertEqual(len(first), 1)
         self.assertFalse(set(first) & set(second))
-        self.assertEqual(len(first) + len(second), 5)
+        self.assertEqual(len(first) + len(second), 6)
 
     def test_instagram_success_saved_immediately(self):
         self.queue_one("c1", 0, 40)
@@ -304,6 +310,121 @@ class TestRun(Run):
     def test_run_writes_log_file(self):
         log, _ = self.go(ig=FakeInstagram(connected=False))
         self.assertIn(log[0], (self.home / "autopost.log").read_text())
+
+
+PREP_NOW = datetime(2026, 11, 21, 23, 0, tzinfo=UTC)  # 18:00 ET Nov 21; slots 02:00Z, 13:00Z, 17:00Z
+
+
+class TestPrepare(Run):
+    def setUp(self):
+        super().setUp()
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "bot.json").write_text("{}")
+
+    def post(self, cid, viral, at, **extra):
+        (self.data / f"{cid}.mp4").write_bytes(b"x")
+        self.state["posts"][cid] = {**queued(0, 30), "viral": viral,
+                                    "youtube": {"video_id": "v" + cid, "publish_at": at}, **extra}
+
+    def two_days(self):
+        self.post("a", 50, "2026-11-21T20:00:00Z")
+        self.post("a2", 99, "2026-11-21T21:00:00Z", failed="x")
+        self.post("b", 90, "2026-11-22T15:00:00Z")
+        self.post("c", 70, "2026-11-22T18:00:00Z")
+        self.post("d", 60, "2026-11-23T15:00:00Z")
+
+    def test_prepare_pairs_same_et_day_top_viral(self):
+        self.two_days()
+        log, st = self.go(now=PREP_NOW)
+        got = {slot: e["clip"] for slot, e in st["ig_prepared"].items()}
+        self.assertEqual(got, {"2026-11-22T02:00:00Z": "a", "2026-11-22T13:00:00Z": "b",
+                               "2026-11-22T17:00:00Z": "c"})
+        self.assertEqual(st["ig_prepared"]["2026-11-22T13:00:00Z"]["container_id"], "ct_b")
+        self.assertEqual(self.ig.posts, [])
+
+    def test_prepare_respects_per_day_and_window(self):
+        self.two_days()
+        (self.home / "config.json").write_text(
+            '{"instagram_slots_et": ["08:00","09:00","10:00","11:00","12:00","21:00"]}')
+        for i in range(6):
+            self.post(f"x{i}", 10 + i, "2026-11-22T15:00:00Z")
+        _, st = self.go(now=PREP_NOW)
+        slots = sorted(st["ig_prepared"])
+        self.assertTrue(all(autopost._parse(s) <= PREP_NOW + autopost.timedelta(hours=20) for s in slots))
+        per_date = {}
+        for s in slots:
+            d = autopost.et_date(autopost._parse(s))
+            per_date[d] = per_date.get(d, 0) + 1
+        self.assertEqual(per_date, {"2026-11-21": 1, "2026-11-22": 3})
+
+    def test_prepare_skipped_while_bot_paused(self):
+        self.two_days()
+        self.state["bot_paused"] = True
+        _, st = self.go(now=PREP_NOW)
+        self.assertEqual(st.get("ig_prepared", {}), {})
+        self.assertFalse(hasattr(self.ig, "prepared"))
+
+    def test_youtube_skips_uploads_while_bot_paused(self):
+        self.six_clips()
+        self.state["bot_paused"] = True
+        log, st = self.go()
+        self.assertEqual(self.yt.uploads, [])
+        self.assertIn("Paused from Telegram", " ".join(log))
+
+    def test_bot_off_uses_old_instagram_path(self):
+        (self.home / "bot.json").unlink()
+        self.two_days()
+        self.queue_one("q", 900, 940)
+        (self.data / "q.mp4").write_bytes(b"x")
+        _, st = self.go(now=IG_NOW)
+        self.assertEqual([p[0] for p in self.ig.posts], ["q"])
+        self.assertFalse(hasattr(self.ig, "prepared"))
+        self.assertEqual(st.get("ig_prepared", {}), {})
+
+    def test_fallback_when_youtube_paused(self):
+        self.six_clips()
+        self.state["youtube_paused"] = "locked"
+        _, st = self.go(now=PREP_NOW)
+        self.assertEqual({e["clip"] for e in st["ig_prepared"].values()}, {"c5", "c4", "c3"})
+        self.assertEqual(set(st["posts"]), {"c5", "c4", "c3"})
+
+    def test_fallback_when_youtube_not_connected(self):
+        self.six_clips()
+        _, st = self.go(yt=FakeYouTube(fail=autopost_youtube.AuthError), now=PREP_NOW)
+        self.assertEqual(len(st["ig_prepared"]), 3)
+
+    def test_fallback_failure_keeps_clip_eligible_and_strands_nothing(self):
+        self.six_clips()
+        self.state["youtube_paused"] = "locked"
+        for fail in (OSError, RuntimeError):
+            _, st = self.go(ig=FakeInstagram(fail=fail), now=PREP_NOW)
+            self.assertEqual((st["ig_prepared"], st["posts"], st["skipped"]), ({}, {}, {}))
+        self.assertEqual(st["attempts"], {"c5": {"instagram": 1}})
+        _, st = self.go(now=PREP_NOW)
+        self.assertEqual({e["clip"] for e in st["ig_prepared"].values()}, {"c5", "c4", "c3"})
+
+    def test_fallback_third_counted_failure_skips_clip(self):
+        self.six_clips()
+        self.state["youtube_paused"] = "locked"
+        for _ in range(3):
+            _, st = self.go(ig=FakeInstagram(fail=RuntimeError), now=PREP_NOW)
+        self.assertIn("c5", st["skipped"])
+        _, st = self.go(now=PREP_NOW)
+        self.assertNotIn("c5", {e["clip"] for e in st["ig_prepared"].values()})
+
+    def test_second_run_prepares_nothing_again(self):
+        self.two_days()
+        _, st = self.go(now=PREP_NOW)
+        first = dict(st["ig_prepared"])
+        self.go(now=PREP_NOW)
+        self.assertEqual(self.ig.prepared if hasattr(self.ig, "prepared") else [], [])
+        self.assertEqual(self.state["ig_prepared"], first)
+
+    def test_prepare_network_error_counts_no_attempt(self):
+        self.two_days()
+        _, st = self.go(ig=FakeInstagram(fail=OSError), now=PREP_NOW)
+        self.assertEqual(st.get("attempts", {}), {})
+        self.assertEqual(st["ig_prepared"], {})
 
 
 class FakeNeon:

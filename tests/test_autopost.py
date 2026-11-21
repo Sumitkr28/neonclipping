@@ -126,6 +126,7 @@ class ScheduleTests(Base):
 
     def test_open_youtube_slots_window(self):
         now = datetime(2026, 11, 21, 12, 50, tzinfo=UTC)
+        self.config["youtube_window_hours"] = 26
         want = [datetime(2026, 11, 21, 17, 0, tzinfo=UTC), datetime(2026, 11, 21, 20, 0, tzinfo=UTC),
                 datetime(2026, 11, 21, 23, 0, tzinfo=UTC), datetime(2026, 11, 22, 2, 0, tzinfo=UTC),
                 datetime(2026, 11, 22, 13, 0, tzinfo=UTC)]
@@ -142,8 +143,8 @@ class ScheduleTests(Base):
         now = datetime(2026, 11, 21, 12, 50, tzinfo=UTC)
         clips = [self.mk(f"c{i}", viral=i) for i in range(7, 0, -1)]
         plan = autopost.plan_youtube(self.state, self.config, clips, now)
-        self.assertEqual(len(plan), 5)
-        self.assertEqual([c.id for _, c in plan], ["c7", "c6", "c5", "c4", "c3"])
+        self.assertEqual(len(plan), 6)
+        self.assertEqual([c.id for _, c in plan], ["c7", "c6", "c5", "c4", "c3", "c2"])
         self.assertEqual([s for s, _ in plan], sorted(s for s, _ in plan))
         for i in range(3):
             self.state["posts"][f"u{i}"] = {"youtube": {
@@ -152,7 +153,21 @@ class ScheduleTests(Base):
         self.state["posts"]["old"] = {"youtube": {
             "video_id": "v", "publish_at": "x", "uploaded_at": iso(now - timedelta(hours=30))}}
         self.assertEqual(autopost.uploads_last_24h(self.state, now), 3)
-        self.assertEqual(len(autopost.plan_youtube(self.state, self.config, clips, now)), 2)
+        self.assertEqual(len(autopost.plan_youtube(self.state, self.config, clips, now)), 3)
+
+    def test_youtube_window_48h_and_cap_6(self):
+        now = datetime(2026, 11, 21, 12, 50, tzinfo=UTC)
+        slots = autopost.open_youtube_slots(self.state, self.config, now)
+        self.assertGreater(len(slots), 5)
+        self.assertTrue(all(s <= now + timedelta(hours=48) for s in slots))
+        self.assertEqual(self.config["uploads_per_24h"], 6)
+        self.assertEqual((self.config["youtube_window_hours"], self.config["instagram_prepare_hours"],
+                          self.config["campaigns"]), (48, 20, []))
+        clips = [self.mk(f"c{i}", viral=i) for i in range(9, 0, -1)]
+        for i in range(5):
+            self.state["posts"][f"u{i}"] = {"youtube": {
+                "video_id": "v", "publish_at": "x", "uploaded_at": iso(now - timedelta(hours=1 + i))}}
+        self.assertEqual(len(autopost.plan_youtube(self.state, self.config, clips, now)), 1)
 
     def test_due_instagram_slot_grace_and_once(self):
         t = datetime(2026, 11, 21, 14, 0, tzinfo=UTC)
@@ -181,6 +196,23 @@ class KeepTests(Base):
         self.assertNotIn("y.mp4", keep)  # Instagram-only record: nothing is waiting for it
         self.state["instagram_queue"] = ["q"]
         self.assertIn("q.mp4", autopost.files_to_keep(self.state, self.config, self.data))
+
+
+class KeepPreparedTests(Base):
+    def test_keep_prepared_and_ig_eligible_files(self):
+        now = datetime(2026, 11, 21, 15, 0, tzinfo=UTC)   # 10:00 ET
+        yt = lambda at: {"video_id": "v", "publish_at": at}
+        self.state["jobs"]["j"] = {}
+        P = self.state["posts"]
+        P["prep"] = {"job": "j", "start": 0, "end": 1, "youtube": yt("2026-11-20T12:00:00Z")}
+        self.state["ig_prepared"] = {"2026-11-21T17:00:00Z": {"clip": "prep", "container_id": "c"}}
+        P["today"] = {"job": "j", "start": 0, "end": 1, "youtube": yt("2026-11-21T13:00:00Z")}      # ET today, no instagram
+        P["future"] = {"job": "j", "start": 0, "end": 1, "youtube": yt("2026-11-23T13:00:00Z")}
+        P["posted"] = {"job": "j", "start": 0, "end": 1, "youtube": yt("2026-11-22T13:00:00Z"), "instagram": {"media_id": "m"}}
+        P["old"] = {"job": "j", "start": 0, "end": 1, "youtube": yt("2026-11-19T13:00:00Z")}
+        keep = autopost.files_to_keep(self.state, self.config, self.data, now=now)
+        self.assertTrue({"prep.mp4", "today.mp4", "future.mp4"} <= keep)
+        self.assertFalse({"posted.mp4", "old.mp4"} & keep)
 
 
 class KeepUnapprovedTests(Base):

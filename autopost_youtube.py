@@ -98,6 +98,16 @@ def upload(home: Path, path: Path, title: str, description: str, publish_at: dat
     return response["id"]
 
 
+def set_schedule(home: Path, video_id: str, publish_at: datetime | None, svc=None) -> None:
+    """Re-slot (or, with None, hold) an uploaded video without re-uploading it."""
+    svc = svc or service(home)
+    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
+    if publish_at is not None:
+        status["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
+                               .strftime("%Y-%m-%dT%H:%M:%SZ"))
+    svc.videos().update(part="status", body={"id": video_id, "status": status}).execute()
+
+
 def read_status(home: Path, video_id: str, svc=None) -> dict:
     svc = svc or service(home)
     return svc.videos().list(part="status", id=video_id).execute()["items"][0]["status"]

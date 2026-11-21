@@ -65,6 +65,10 @@ DEFAULT_CONFIG = {
     "neon_url": "http://127.0.0.1:8770",
     "gemini_models": autopost_gemini.MODELS_DEFAULT,
     "gemini_enabled": True,
+    "youtube_window_hours": 48,
+    "uploads_per_24h": 6,
+    "instagram_prepare_hours": 20,
+    "campaigns": [],
 }
 
 
@@ -107,7 +111,8 @@ def _empty_state() -> dict:
     return {"jobs": {}, "posts": {}, "skipped": {}, "youtube_slots": {},
             "instagram_queue": [], "instagram_day_count": {},
             "instagram_last_slot": None, "youtube_paused": None,
-            "titles": {}, "titles_retry_at": {}}
+            "titles": {}, "titles_retry_at": {},
+            "ig_prepared": {}, "bot_paused": False}
 
 
 def load_state(home: Path = HOME) -> dict:
@@ -293,8 +298,12 @@ def _slots_around(now: datetime, times: list[str]) -> list[datetime]:
     return sorted(out)
 
 
+def bot_configured(home: Path) -> bool:
+    return (Path(home) / "bot.json").exists()
+
+
 def open_youtube_slots(state: dict, config: dict, now: datetime) -> list[datetime]:
-    lo, hi = now + timedelta(minutes=20), now + timedelta(hours=26)
+    lo, hi = now + timedelta(minutes=20), now + timedelta(hours=config["youtube_window_hours"])
     return [s for s in _slots_around(now, config["youtube_slots_et"])
             if lo < s <= hi and _iso(s) not in state["youtube_slots"]]
 
@@ -310,7 +319,7 @@ def uploads_last_24h(state: dict, now: datetime) -> int:
 
 
 def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) -> list[tuple[datetime, Clip]]:
-    room = max(0, config["per_day"] - uploads_last_24h(state, now))
+    room = max(0, config["uploads_per_24h"] - uploads_last_24h(state, now))
     return list(zip(open_youtube_slots(state, config, now), clips))[:room]
 
 
@@ -326,8 +335,16 @@ def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | N
     return slot
 
 
-def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | None = None) -> set[str]:
+def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | None = None,
+                  now: datetime | None = None) -> set[str]:
     keep: set[str] = set()
+    today = et_date(now or datetime.now(UTC))
+    for e in state.get("ig_prepared", {}).values():
+        keep.add(f"{e['clip']}.mp4")
+    for cid, p in state["posts"].items():  # scheduled on YouTube, may still go to Instagram
+        yt = p.get("youtube") or {}
+        if yt.get("publish_at") and not p.get("instagram") and et_date(_parse(yt["publish_at"])) >= today:
+            keep.add(f"{cid}.mp4")
     eligible, _ = candidates(state, config, data, home)
     for c in eligible:
         keep.update({f"{c.id}.mp4", f"{c.id}.json", f"{c.job}.state.json"})
@@ -677,6 +694,9 @@ def _youtube_locked(yt, home, video_id, svc, log) -> bool:
 
 def _run_youtube(state, config, clips, now, yt, home, data, log) -> bool:
     """Returns True when YouTube could not be used this run because of its connection."""
+    if state.get("bot_paused"):
+        log("Paused from Telegram")
+        return False
     if state["youtube_paused"]:
         log(f"YouTube paused: {state['youtube_paused']}")
         return False
@@ -774,6 +794,82 @@ def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -
         return
 
 
+def _fail(state: dict, cid: str, post: dict, why: str) -> None:
+    if cid in state["posts"]:
+        post["failed"] = why
+    else:  # fallback clip never recorded in posts: skip it instead
+        state["skipped"][cid] = f"failed: {why}"
+
+
+def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False) -> None:
+    """Pre-upload Reels for slots in the next instagram_prepare_hours; the cloud bot publishes them."""
+    if state.get("bot_paused"):
+        return
+    prepared = state.setdefault("ig_prepared", {})
+    taken = {e["clip"] for e in prepared.values()}
+    count: dict[str, int] = {}
+    for slot_iso in prepared:
+        d = et_date(_parse(slot_iso))
+        count[d] = count.get(d, 0) + 1
+    for p in state["posts"].values():
+        i = p.get("instagram")
+        if i:
+            d = et_date(_parse(i.get("slot") or i["posted_at"]))
+            count[d] = count.get(d, 0) + 1
+    lo, hi = now + timedelta(minutes=10), now + timedelta(hours=config["instagram_prepare_hours"])
+    for slot in _slots_around(now, config["instagram_slots_et"]):
+        if not lo < slot <= hi or _iso(slot) in prepared:
+            continue
+        day = et_date(slot)
+        if count.get(day, 0) >= config["instagram_per_day"]:
+            continue
+        pool = [(cid, p) for cid, p in state["posts"].items()
+                if not p.get("instagram") and not p.get("failed") and cid not in taken
+                and cid not in state["skipped"]
+                and (p.get("youtube") or {}).get("publish_at")
+                and et_date(_parse(p["youtube"]["publish_at"])) == day]
+        if not pool and yt_down:
+            fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]
+                     and c.id not in taken]
+            if fresh:  # candidates() sorts best first
+                # recorded in posts only after prepare succeeds, so a failed try leaves the clip eligible
+                pool = [(fresh[0].id, _post_record(fresh[0]))]
+        while pool:
+            cid, post = max(pool, key=lambda x: x[1]["viral"])
+            path = data / f"{cid}.mp4"
+            if path.exists():
+                break
+            _fail(state, cid, post, "file missing")
+            log(f"Instagram: {cid} skipped, file missing")
+            pool.remove((cid, post))
+        else:
+            continue
+        c = Clip(cid, post["job"], post["title"], post["hook"], post["viral"],
+                 post["start"], post["end"], True)
+        try:
+            channel = state["jobs"].get(c.job, {}).get("channel", "")
+            container = ig.prepare_reel(home, path, instagram_caption(c, channel, config))
+        except Exception as e:
+            if getattr(e, "code", None) == 190:
+                log("Instagram token rejected: reconnect Instagram: run connect-instagram <token>")
+                return
+            if is_network_error(e):
+                log(f"Instagram network problem, will retry on a later run: {e!r}")
+                return
+            n = _attempt(state, cid, "instagram")
+            log(f"Instagram prepare failed for {cid} (attempt {n}): {e!r}")
+            if n >= MAX_ATTEMPTS:
+                _fail(state, cid, post, f"instagram: {e!r}"[:200])
+            return
+        state["posts"].setdefault(cid, post)
+        prepared[_iso(slot)] = {"clip": cid, "container_id": container, "title": post["title"],
+                                "prepared_at": _iso(now)}
+        taken.add(cid)
+        count[day] = count.get(day, 0) + 1
+        log(f"Instagram: {cid} prepared for {_when(slot)}")
+        save_state(state, home)
+
+
 def _load_all(home: Path) -> tuple[dict, dict]:
     loaded = []
     for name, fn in (("config.json", load_config), ("state.json", load_state)):
@@ -840,7 +936,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             feed = not config["youtube_enabled"] or bool(state["youtube_paused"]) or yt_down
             fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]]
             try:
-                _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
+                if bot_configured(home):
+                    _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed)
+                else:
+                    _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:
                 log(f"Instagram step failed: {e!r}")
         save_state(state, home)

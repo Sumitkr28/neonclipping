@@ -117,7 +117,9 @@ def refresh_if_needed(home: Path, now: datetime, http=None) -> bool:
     return False
 
 
-def post_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep):
+def prepare_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep) -> str:
+    """Create the container, upload the video, wait for FINISHED; return the container id
+    without publishing (the cloud bot publishes it at its slot)."""
     cfg = load(home)
     tok, uid = cfg["access_token"], cfg["user_id"]
     base = f"{GRAPH}/{API_VERSION}"
@@ -135,6 +137,14 @@ def post_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep)
         sleep(POLL_EVERY)
     else:
         raise InstagramError(f"Instagram processing timed out for container {cid}")
+    return cid
+
+
+def post_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep):
+    cid = prepare_reel(home, path, caption, http, sleep)
+    cfg = load(home)
+    tok, uid = cfg["access_token"], cfg["user_id"]
+    base = f"{GRAPH}/{API_VERSION}"
     try:
         mid = _call(http, "POST", f"{base}/{uid}/media_publish", tok,
                     form={"creation_id": cid})["id"]

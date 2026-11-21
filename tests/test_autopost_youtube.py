@@ -112,6 +112,26 @@ class YouTubeTests(unittest.TestCase):
         with self.assertRaises(HttpError):
             self._upload(FakeSvc(http_error("backendError")))
 
+    def test_set_schedule_body(self):
+        class V:
+            def update(self, part, body):
+                self.args = (part, body)
+                return type("R", (), {"execute": lambda s: {}})()
+
+        class S:
+            v = V()
+
+            def videos(self):
+                return self.v
+        s = S()
+        yt.set_schedule(self.home, "vid", datetime(2026, 11, 23, 13, 0, tzinfo=UTC), svc=s)
+        self.assertEqual(s.v.args, ("status", {"id": "vid", "status": {
+            "privacyStatus": "private", "publishAt": "2026-11-23T13:00:00Z",
+            "selfDeclaredMadeForKids": False}}))
+        yt.set_schedule(self.home, "vid", None, svc=s)
+        self.assertEqual(s.v.args[1]["status"],
+                         {"privacyStatus": "private", "selfDeclaredMadeForKids": False})
+
     def test_is_locked(self):
         self.assertFalse(yt.is_locked({"privacyStatus": "private", "publishAt": "2026-11-21T17:00:00Z", "uploadStatus": "uploaded"}))
         self.assertTrue(yt.is_locked({"privacyStatus": "private", "uploadStatus": "uploaded"}))

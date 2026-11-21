@@ -40,6 +40,18 @@ class InstagramTests(unittest.TestCase):
         ig.save(self.home, {"access_token": "tok", "user_id": "123", "username": "u",
                             "obtained_at": self.now.isoformat().replace("+00:00", "Z")})
 
+    def test_prepare_reel_returns_container_without_publishing(self):
+        fake = FakeHttp(flow()[:4])
+        cid = ig.prepare_reel(self.home, self.mp4, "cap", http=fake, sleep=lambda s: None)
+        self.assertEqual(cid, "c1")
+        self.assertFalse(any("media_publish" in c.full_url for c in fake.calls))
+
+    def test_post_reel_still_publishes(self):
+        fake = FakeHttp(flow())
+        self.assertEqual(ig.post_reel(self.home, self.mp4, "cap", http=fake, sleep=lambda s: None),
+                         ("m1", "https://www.instagram.com/reel/xyz/"))
+        self.assertTrue(any("media_publish" in c.full_url for c in fake.calls))
+
     def test_post_reel_flow(self):
         fake = FakeHttp(flow())
         mid, link = ig.post_reel(self.home, self.mp4, "cap", http=fake, sleep=lambda s: None)
