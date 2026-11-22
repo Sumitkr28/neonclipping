@@ -26,13 +26,12 @@ export async function publish(env, containerId) {
   return { media_id: j.id, permalink };
 }
 
+// Meta codes 10 / 200: the token lacks a permission (instagram_manage_insights for views)
+export const isPermissionError = (e) => !!e && (e.code === 10 || e.code === 200);
+
+// null = no number yet. Throws on errors; a permission error tells /views to ask for a reconnect.
 export async function insightsViews(env, mediaId) {
-  try {
-    const j = await call(env, `/${mediaId}/insights?metric=views`);
-    const v = j.data && j.data[0] && j.data[0].values && j.data[0].values[0];
-    return v && typeof v.value === "number" ? v.value : null;
-  } catch (e) {
-    if (e.code === 10 || e.code === 200) return null;
-    throw e;
-  }
+  const j = await call(env, `/${mediaId}/insights?metric=views`);
+  const v = j.data && j.data[0] && j.data[0].values && j.data[0].values[0];
+  return v && typeof v.value === "number" ? v.value : null;
 }

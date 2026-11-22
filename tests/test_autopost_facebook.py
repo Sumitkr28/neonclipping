@@ -116,7 +116,7 @@ class Flow(Base):
         (self.home / "bot.json").write_text(json.dumps({"worker_url": "https://w", "secret": "s"}))
         import autopost_bot
         from unittest import mock
-        p = mock.patch("autopost_bot.sync", side_effect=autopost_bot.BotError("offline", transient=True))
+        p = mock.patch("autopost_bot._request", side_effect=autopost_bot.BotError("offline", transient=True))
         p.start()
         self.addCleanup(p.stop)
 
@@ -255,6 +255,19 @@ class Flow(Base):
         self.assertEqual(self.state["posts"]["b"]["fb_dropped"], ["old"])
         later = PREP_NOW + autopost.timedelta(days=2)  # the deleted Reel's own time has passed
         self.assertIn("b.mp4", autopost.files_to_keep(self.state, self.config, self.data, self.home, later))
+
+    def test_half_finished_upload_outside_ig_prepared_is_finished(self):
+        # the Instagram Reel already published (entry gone from ig_prepared); its Facebook upload stopped half way
+        self.post("b", 90, "2026-11-22T15:00:00Z",
+                  instagram={"media_id": "m", "permalink": "p", "posted_at": "2026-11-21T22:00:00Z",
+                             "slot": "2026-11-21T22:00:00Z"},
+                  facebook={"video_id": "fb_b_1", "phase": "uploaded", "publish_at": "2026-11-22T13:00:00Z",
+                            "uploaded_at": "x"})
+        ok = FakeFacebook()
+        st = self.go(ok)
+        self.assertEqual(ok.starts, 0)  # resumed, not a second Reel
+        self.assertEqual(ok.resumed[0]["video_id"], "fb_b_1")
+        self.assertEqual(st["posts"]["b"]["facebook"]["phase"], "scheduled")
 
     def test_transient_failure_retried_on_later_runs(self):
         self.post("b", 90, "2026-11-22T15:00:00Z")

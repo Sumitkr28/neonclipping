@@ -8,8 +8,13 @@ from unittest import mock
 
 import autopost
 import autopost_bot
+import functools
+
+import autopost_instagram
+import autopost_youtube
 from tests.test_autopost import Base
-from tests.test_autopost_run import FakeYouTube
+from tests.test_autopost_facebook import FakeFacebook
+from tests.test_autopost_run import FakeInstagram, FakeYouTube, NOW as RUN_NOW
 
 UTC = timezone.utc
 NOW = datetime(2026, 11, 22, 10, 0, tzinfo=UTC)
@@ -176,7 +181,8 @@ class Payload(Base):
         s = p["snapshot"]
         self.assertEqual(set(s), {"last_run", "paused", "youtube", "instagram", "gemini", "jobs",
                                   "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks"})
-        self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until"})
+        self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until", "error"})
+        self.assertEqual(set(s["instagram"]), {"connected", "error"})
         self.assertEqual(s["youtube"]["backlog_until"], FUTURE)
         self.assertEqual(set(s["gemini"]), {"connected", "waiting"})
         self.assertEqual(s["campaigns"], self.config["campaigns"])
@@ -471,6 +477,26 @@ class Connect(Base):
         self.assertEqual(pushed["IG_TOKEN"], "IGTOK")
         self.assertIn("LAPTOP_SECRET", pushed)
 
+    def test_failed_deploy_shows_wrangler_tail_and_subdomain_hint_without_secrets(self):
+        def rc(argv, **kw):
+            if "deploy" in argv:
+                out = "\n".join(f"line {i}" for i in range(30)) + (
+                    "\nX [ERROR] You need to register a workers.dev subdomain before publishing to workers.dev"
+                    f"\nechoed {TOKEN}")
+                return subprocess.CompletedProcess(argv, 1, stdout=out, stderr="")
+            return self.run_cmd(argv, **kw)
+        r = autopost.connect_telegram(self.home, self.root, run_cmd=rc, http=self.http, say=self.said.append)
+        self.assertEqual(r, 1)
+        said = "\n".join(self.said)
+        self.assertIn("wrangler deploy failed (exit 1)", said)
+        self.assertIn("register a workers.dev subdomain", said)   # wrangler's own words
+        self.assertIn("line 29", said)
+        self.assertNotIn("line 10", said)                        # only the last 15 lines
+        self.assertIn("Workers & Pages -> choose a subdomain", said)
+        self.assertIn(str(self.home / "wrangler-logs"), said)
+        self.assertNotIn(TOKEN, said)
+        self.assertIn("echoed ***", said)
+
 
 class StatusAndCli(Base):
     def test_status_shows_bot(self):
@@ -493,6 +519,201 @@ class StatusAndCli(Base):
         with mock.patch("autopost._cmd_add") as add:
             autopost.main(["add", "https://youtu.be/x"])
         add.assert_called_once_with("https://youtu.be/x", "")
+
+
+class FakeWorker:
+    """Worker stand-in: GET /state and POST /sync; a reschedule entry stays until the snapshot shows the
+    video at a later time (like handleSync)."""
+
+    def __init__(self, paused=False, resched=None, down=False):
+        self.paused, self.resched, self.down, self.payloads = paused, resched, down, []
+
+    def state(self, home):
+        if self.down:
+            raise autopost_bot.BotError("bot network error: OSError", transient=True)
+        return {"paused": self.paused}
+
+    def sync(self, home, payload):
+        if self.down:
+            raise autopost_bot.BotError("bot network error: OSError", transient=True)
+        self.payloads.append(payload)
+        sched = {x["video_id"]: x["publish_at"] for x in payload["snapshot"]["scheduled"]}
+        if self.resched and sched.get(self.resched["video_id"], "") > max(payload["now"], self.resched["publish_at"]):
+            self.resched = None
+        return {"commands": [], "ig_results": [], "paused": self.paused, "held": [],
+                "reschedule": [self.resched] if self.resched else [], "fb_reupload": []}
+
+    def sent(self):
+        return [e["text"] for p in self.payloads for e in p["events"]]
+
+
+class ReslotYT(FakeYouTube):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.sets = []
+
+    def set_schedule(self, home, vid, when, svc=None):
+        self.sets.append((vid, when))
+
+
+class FinalFixes(Base):
+    def setUp(self):
+        super().setUp()
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "bot.json").write_text(json.dumps({"worker_url": "https://w", "secret": "s"}))
+
+    def run_at(self, now, yt, worker, ig=None, fb=None):
+        autopost.save_state(self.state, self.home)
+        lines = autopost.run(now, yt, ig or FakeInstagram(), self.home, self.data, bot=worker,
+                             facebook=fb or FakeFacebook())
+        self.state = autopost.load_state(self.home)
+        return lines
+
+    def six(self):
+        self.write_job("j", [self.clip(f"c{i}", i * 100, i * 100 + 40, viral=50 + i) for i in range(6)])
+
+    # C1: a /pause the laptop has not seen yet
+    def test_unseen_pause_stops_the_first_run_and_resume_restarts_it(self):
+        self.six()
+        yt, fb = FakeYouTube(), FakeFacebook()
+        self.run_at(RUN_NOW, yt, FakeWorker(paused=True), fb=fb)
+        self.assertEqual(yt.uploads, [])
+        self.assertEqual(fb.scheduled, [])
+        self.assertTrue(self.state["bot_paused"])
+        self.run_at(RUN_NOW + timedelta(minutes=15), yt, FakeWorker(paused=False), fb=fb)
+        self.assertEqual(len(yt.uploads), 6)
+
+    def test_pause_check_failure_keeps_the_last_known_pause(self):
+        self.six()
+        self.state["bot_paused"] = True
+        yt = FakeYouTube()
+        lines = self.run_at(RUN_NOW, yt, FakeWorker(down=True))
+        self.assertEqual(yt.uploads, [])
+        self.assertTrue(any("Bot pause check failed" in l for l in lines))
+
+    # I1: held Shorts get a slot before new uploads take them all
+    def test_held_short_is_reslotted_before_new_uploads_fill_the_slots(self):
+        self.six()
+        opens = autopost.open_youtube_slots(self.state, self.config, RUN_NOW)
+        for x in opens[:-1]:  # steady state: only one open slot in the window
+            self.state["youtube_slots"][autopost._iso(x)] = "old"
+        orig = "2026-11-21T03:00:00Z"
+        self.state["posts"]["h"] = post(youtube={"video_id": "vh", "publish_at": orig, "held": True,
+                                                 "uploaded_at": "2026-11-19T00:00:00Z"})
+        self.state["youtube_slots"][orig] = "h"
+        yt = ReslotYT()
+        self.run_at(RUN_NOW, yt, FakeWorker(resched={"video_id": "vh", "clip": "h", "publish_at": orig}))
+        self.assertEqual(yt.uploads, [])  # the only open slot was kept for the held Short
+        self.assertEqual(yt.sets, [("vh", opens[-1])])
+        self.assertEqual(self.state["posts"]["h"]["youtube"]["publish_at"], autopost._iso(opens[-1]))
+        self.assertNotIn("held", self.state["posts"]["h"]["youtube"])
+
+    def test_held_short_deleted_on_youtube_stops_reserving_a_slot(self):
+        self.state["posts"]["h"] = post(youtube={"video_id": "vh", "publish_at": PAST, "held": True,
+                                                 "uploaded_at": PAST})
+        self.assertEqual(autopost.awaiting_reslot(self.state, NOW), 1)
+        gone = Exception("videoNotFound")
+        gone.resp = mock.Mock(status=404)  # like googleapiclient's HttpError
+        yt = mock.Mock()
+        yt.set_schedule.side_effect = gone
+        ev = []
+        autopost._apply_reschedule(self.state, self.config, [{"video_id": "vh", "clip": "h"}], NOW, yt,
+                                   self.home, lambda *_: None, ev)
+        self.assertIn("h", self.state["skipped"])
+        self.assertEqual(autopost.awaiting_reslot(self.state, NOW), 0)
+        self.assertEqual([e["kind"] for e in ev], ["failed"])
+
+    # I2: token failures reach Telegram once and show in the snapshot
+    def test_token_failures_reach_telegram_once_and_show_in_the_snapshot(self):
+        self.write_job("j", [self.clip("c1", 0, 40)])
+        w = FakeWorker()
+        dead = FakeInstagram(fail=functools.partial(autopost_instagram.InstagramError, code=190))
+        for _ in range(2):
+            self.run_at(RUN_NOW, FakeYouTube(), w, ig=dead)
+        self.assertEqual(sum("Instagram token rejected" in t for t in w.sent()), 1)
+        self.assertIn("connect-instagram", w.payloads[-1]["snapshot"]["instagram"]["error"])
+        self.run_at(RUN_NOW, FakeYouTube(), w)  # reconnected: the prepare works and the problem clears
+        self.assertIsNone(w.payloads[-1]["snapshot"]["instagram"]["error"])
+        for _ in range(2):
+            self.run_at(RUN_NOW, FakeYouTube(fail=autopost_youtube.AuthError), w)
+        self.assertEqual(sum("YouTube not connected" in t for t in w.sent()), 1)
+        self.assertIn("connect-youtube", w.payloads[-1]["snapshot"]["youtube"]["error"])
+        self.assertFalse(w.payloads[-1]["snapshot"]["youtube"]["connected"])
+        self.run_at(RUN_NOW, FakeYouTube(), w)
+        self.assertIsNone(w.payloads[-1]["snapshot"]["youtube"]["error"])
+
+    # I3: a failed detached /add tells Telegram why
+    def test_failed_add_is_reported_to_telegram(self):
+        autopost.save_state(self.state, self.home)
+        for err, why in ((autopost.AlreadyAdded("This video was already added as job J1."),
+                          "This video was already added as job J1."),
+                         (RuntimeError("ERROR: [youtube] x: Sign in to confirm you're not a bot.\nUse cookies"),
+                          "ERROR: [youtube] x: Sign in to confirm you're not a bot.")):
+            def refuse(url, state, config, **kw):
+                raise err
+            with mock.patch.object(autopost, "add_video", refuse), self.assertRaises(type(err)):
+                autopost._cmd_add("https://youtu.be/x", home=self.home)
+            ev = autopost.load_state(self.home)["bot_events"][-1]
+            self.assertEqual(ev, {"kind": "failed", "text": f"Could not add https://youtu.be/x: {why}"})
+
+    # I4: the snapshot carries only active or recent jobs
+    def test_snapshot_lists_only_active_or_recent_jobs(self):
+        old, new = "2026-09-01T00:00:00Z", "2026-11-20T00:00:00Z"
+        for job, cid in (("done_old", "a"), ("recent", "b"), ("waiting_old", "c"), ("unapproved_old", "d")):
+            self.write_job(job, [self.clip(cid, 0, 30)])
+            self.state["jobs"][job]["added"] = new if job == "recent" else old
+        self.state["jobs"]["unapproved_old"]["approved"] = False
+        for cid, job in (("a", "done_old"), ("b", "recent")):
+            self.state["posts"][cid] = post(job=job, youtube={"video_id": "v" + cid, "publish_at": PAST,
+                                                              "uploaded_at": PAST})
+        snap = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])["snapshot"]
+        self.assertEqual({j["job"] for j in snap["jobs"]}, {"recent", "waiting_old", "unapproved_old"})
+
+    # C2: the laptop refuses ids it does not know
+    def test_skip_refuses_unknown_ids(self):
+        self.write_job("j", [self.clip("c1", 0, 30)])
+        ok, text = autopost._apply_command(self.state, self.config, {"id": "1", "cmd": "skip", "args": ["My"]},
+                                           NOW, FakeYT(), self.home, print, data=self.data)
+        self.assertEqual((ok, text), (True, "Unknown clip: My"))
+        self.assertEqual(self.state["skipped"], {})
+        ok, text = autopost._apply_command(self.state, self.config, {"id": "2", "cmd": "skip", "args": ["c1"]},
+                                           NOW, FakeYT(), self.home, print, data=self.data)
+        self.assertIn("c1", self.state["skipped"])
+
+    # minors: replies survive a later failing step; each Facebook re-upload entry applies on its own
+    def test_sync_keeps_replies_and_applies_good_entries_when_one_step_fails(self):
+        self.state["posts"]["c1"] = post(facebook={"video_id": "f1", "publish_at": FUTURE, "uploaded_at": PAST})
+        self.state["jobs"]["j"] = {"approved": True}
+        resp = {"commands": [{"id": "a", "cmd": "approve", "args": ["j"]}], "paused": False, "held": [],
+                "fb_reupload": ["not-a-dict", {"clip": "c1", "video_id": "f1"}]}
+        lines = []
+        ok = autopost._bot_sync(self.state, self.config, self.home, self.data, NOW, [], FakeYT(),
+                                lines.append, mock.Mock(sync=lambda home, payload: resp))
+        self.assertFalse(ok)  # no cleanup on this run
+        self.assertIn("command_result", [e["kind"] for e in self.state["bot_events"]])
+        self.assertEqual(self.state["posts"]["c1"]["fb_dropped"], ["f1"])
+        self.assertTrue(any("Facebook re-upload not applied" in l for l in lines))
+
+    def test_backlog_until_ignores_held_shorts(self):
+        later = "2026-11-24T13:00:00Z"
+        self.state["posts"]["c1"] = post(youtube={"video_id": "v1", "publish_at": FUTURE, "uploaded_at": PAST})
+        self.state["posts"]["c2"] = post(youtube={"video_id": "v2", "publish_at": later, "uploaded_at": PAST,
+                                                  "held": True})
+        snap = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])["snapshot"]
+        self.assertEqual(snap["youtube"]["backlog_until"], FUTURE)
+        self.assertEqual(len(snap["scheduled"]), 2)  # the Worker still sees both (it skips what it holds)
+
+    def test_state_client_is_a_get_with_the_secret(self):
+        seen = []
+
+        def http(req):
+            seen.append(req)
+            return b'{"paused": true}'
+        self.assertEqual(autopost_bot.state(self.home, http=http), {"paused": True})
+        self.assertEqual(seen[0].get_method(), "GET")
+        self.assertEqual(seen[0].full_url, "https://w/state")
+        self.assertEqual(seen[0].get_header("X-autopost-secret"), "s")
+        self.assertIsNone(seen[0].data)
 
 
 if __name__ == "__main__":

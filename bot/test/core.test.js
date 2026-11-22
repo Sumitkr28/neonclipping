@@ -142,6 +142,7 @@ test("test_pause_holds_and_resume_restores", async () => {
 test("test_queued_commands", async () => {
   const e = env();
   const deps = { youtube: {}, analysis: { COMMANDS: { top: async () => "TOP!" } } };
+  await e.KV.put("snapshot", JSON.stringify({ jobs: [{ job: "job1", clips: [{ clip: "clip1", title: "One" }] }] }));
   assert.match(await dispatch(e, "add", "https://youtu.be/x Bobby VanRiper", NOW, deps), /queued, runs when the laptop is on/);
   await dispatch(e, "approve", "job1", NOW, deps);
   await dispatch(e, "skip", "clip1", NOW, deps);

@@ -2,6 +2,7 @@ import { KEYS, getJSON, putIfChanged } from "./store.js";
 import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
 import * as fb from "./facebook.js";
+import { problems } from "./commands.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
@@ -15,14 +16,18 @@ const istDate = (d) => new Date(d.getTime() + 330 * MIN).toISOString().slice(0, 
 const istTime = (d) => new Date(d.getTime() + 330 * MIN).toISOString().slice(11, 16);
 const guard = async (fn) => { try { return await fn(); } catch { return undefined; } };
 
+// built once: creating Intl formatters is expensive (10 ms CPU budget per invocation)
+const ET_HOUR = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" });
+const ET_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
+
 // UTC instant of an America/New_York wall-clock hour on a given ET date (DST-safe).
 function etToUtc(ymd, hour) {
   const [y, m, d] = ymd.split("-").map(Number);
   let t = Date.UTC(y, m - 1, d, hour + 5);
-  const etHour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" }).format(t));
+  const etHour = Number(ET_HOUR.format(t));
   return t + (hour - etHour) * HOUR;
 }
-const etDate = (t) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(t);
+const etDate = (t) => ET_DATE.format(t);
 
 async function publishDue(env, now, notify) {
   const plan = await getJSON(env, KEYS.ig_plan, []);
@@ -100,13 +105,17 @@ async function publishDue(env, now, notify) {
       if (err && nowMs - slot <= 24 * HOUR) continue;
     }
     if (st === "PUBLISHED") { await record({ status: "published" }, true); continue; }
-    await record({ status: "missed", error: err });
-    await alertOnce(`missed:${p.container_id}`, `⚠️ Reel missed (laptop was off): ${p.title}`);
+    // the laptop prepared this Reel, so "laptop off" is never the reason
+    const why = paused ? "paused" : !configured ? "Instagram not configured on the bot"
+      : err ? `Instagram error: ${err}` : st && st !== "FINISHED" ? `not ready in time: ${st}` : "not published during its slot";
+    await record({ status: "missed", error: err || why });
+    await alertOnce(`missed:${p.container_id}`, `⚠️ Reel missed (${why}): ${p.title}`);
   }
   if (alertsChanged) await putIfChanged(env, KEYS.alerts, alerts);
 }
 
 async function blockedAlerts(env, now, notify) {
+  if (await getJSON(env, KEYS.paused, false)) return; // paused on purpose: nothing is "blocked"
   const snap = await getJSON(env, KEYS.snapshot, {});
   const alerts = await getJSON(env, KEYS.alerts, {});
   let changed = false;
@@ -157,11 +166,13 @@ async function viewsSnapshot(env, now) {
     if (!stats) return; // API failed: leave clips pending, retry next tick
   }
   for (const p of sel) {
-    let instagram = null;
-    if (p.instagram_id && env.IG_TOKEN) instagram = (await guard(() => ig.insightsViews(env, p.instagram_id))) ?? null;
+    let instagram = null, denied = false;
+    if (p.instagram_id && env.IG_TOKEN) {
+      try { instagram = (await ig.insightsViews(env, p.instagram_id)) ?? null; } catch (e) { denied = ig.isPermissionError(e); }
+    }
     let facebook = null;
     if (p.facebook_id && env.IG_TOKEN) facebook = (await guard(() => fb.reelViews(env, p.facebook_id))) ?? null;
-    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram, facebook };
+    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram, facebook, ...(denied ? { ig_denied: true } : {}) };
   }
   const first = await putIfChanged(env, key, v);
   // ponytail: no KV list in the fakes; drop days 31-33 back when a day's snapshot is first written
@@ -188,10 +199,11 @@ async function retryHeld(env, now, notify) {
   const r = await yt.restoreHeld(env, retry, now);
   const failed = r.remaining.map((h) => ({ ...h, last_try: now.toISOString() })); // failures go to the back
   const remaining = untouched.concat(failed);
-  await putIfChanged(env, KEYS.held, remaining);
+  // reschedule first: a failure before `held` is written leaves the video held (retried), never lost
   const rs = await getJSON(env, KEYS.reschedule, []);
   for (const x of r.reschedule) if (!rs.some((y) => y.video_id === x.video_id)) rs.push({ ...x, publish_at: (retry.find((h) => h.video_id === x.video_id) || {}).publish_at });
   await putIfChanged(env, KEYS.reschedule, rs);
+  await putIfChanged(env, KEYS.held, remaining);
   if (!remaining.length) await notify(`▶️ Held Shorts handled: ${r.restored} restored, ${r.reschedule.length} to re-slot when the laptop is on`);
 }
 
@@ -214,6 +226,7 @@ async function summary(env, now, notify) {
   const attention = [];
   if (bad) attention.push(`${bad} Reel(s) missed/failed`);
   if (snap.youtube && snap.youtube.paused_reason) attention.push(`YouTube: ${snap.youtube.paused_reason}`);
+  attention.push(...problems(snap));
   const ls = await getJSON(env, KEYS.last_sync, null);
   const seen = ls ? `${istTime(new Date(ls))} IST (${Math.round((now - new Date(ls)) / HOUR)}h ago)` : "never";
   await notify(`🌙 Daily summary

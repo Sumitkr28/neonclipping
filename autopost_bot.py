@@ -31,7 +31,7 @@ def _default_http(req):
         return r.read()
 
 
-def sync(home: Path, payload: dict, http=None) -> dict:
+def _request(home: Path, path: str, payload: dict | None = None, http=None) -> dict:
     try:
         cfg = load(home)
     except (OSError, ValueError) as e:
@@ -39,8 +39,8 @@ def sync(home: Path, payload: dict, http=None) -> dict:
     if not cfg:
         raise BotError("bot not configured: run connect-telegram")
     req = urllib.request.Request(
-        cfg["worker_url"].rstrip("/") + "/sync", method="POST",
-        data=json.dumps(payload).encode("utf-8"),
+        cfg["worker_url"].rstrip("/") + path, method="GET" if payload is None else "POST",
+        data=None if payload is None else json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "X-Autopost-Secret": cfg["secret"]})
     try:
         raw = (http or _default_http)(req)
@@ -55,3 +55,12 @@ def sync(home: Path, payload: dict, http=None) -> dict:
     if not isinstance(out, dict):
         raise BotError("bot returned an unexpected response", transient=True)
     return out
+
+
+def sync(home: Path, payload: dict, http=None) -> dict:
+    return _request(home, "/sync", payload, http)
+
+
+def state(home: Path, http=None) -> dict:
+    """GET /state -> {"paused": bool}. Read-only on the Worker; asked before a run posts anything."""
+    return _request(home, "/state", None, http)

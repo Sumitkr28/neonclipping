@@ -34,14 +34,14 @@ const setStatus = (env, id, publishAt) => api(env, "/videos?part=status", {
 // Make scheduled videos private with no publishAt so nothing goes live while paused.
 export async function holdScheduled(env, scheduled, now) {
   const future = scheduled.filter((s) => new Date(s.publish_at) > now);
-  const held = []; let failed = 0;
+  const held = []; let failed = 0, error;
   try { await accessToken(env); } catch (e) { return { held, failed: future.length, error: e.message }; }
   for (const s of future.slice(0, MAX_VIDEOS)) {
     try { await setStatus(env, s.video_id, null); held.push({ video_id: s.video_id, clip: s.clip, publish_at: s.publish_at }); }
-    catch { failed++; }
+    catch (e) { failed++; error = error || e.message; }
   }
   failed += Math.max(0, future.length - MAX_VIDEOS);
-  return { held, failed };
+  return { held, failed, error };
 }
 
 export async function restoreHeld(env, held, now) {

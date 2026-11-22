@@ -10,12 +10,15 @@ const HELP = `🤖 SnipX bot
 /resume - restore posting
 /add <url> [campaign] - queue a video
 /approve <job> - approve a job
-/skip <clip> - skip a clip
+/skip <clip id> - skip a clip (id from /queue or /clips <job>)
 /top /report /earnings /views /clips /trending /ask <question>`;
 
-const ist = (iso) => new Intl.DateTimeFormat("en-GB", {
+// built once: creating Intl formatters is expensive (10 ms CPU budget per invocation)
+const IST = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false,
-}).format(new Date(iso)).replace(",", "");
+});
+const ist = (iso) => IST.format(new Date(iso)).replace(",", "");
+export const id8 = (clip) => String(clip || "").slice(0, 8);
 
 function ago(iso, now) {
   const min = Math.max(0, Math.round((now - new Date(iso)) / 60000));
@@ -23,6 +26,10 @@ function ago(iso, now) {
   if (min < 48 * 60) return `${Math.round(min / 60)} h ago`;
   return `${Math.round(min / 1440)} days ago`;
 }
+
+// token / permission problems the laptop reported (snapshot.<platform>.error)
+export const problems = (snap) => [["YouTube", snap.youtube], ["Instagram", snap.instagram], ["Facebook", snap.facebook]]
+  .filter(([, x]) => x && x.error).map(([name, x]) => (String(x.error).startsWith(name) ? String(x.error) : `${name}: ${x.error}`));
 
 async function status(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
@@ -37,6 +44,7 @@ async function status(env, now) {
     `▶️ YouTube backlog until: ${yt.backlog_until ? ist(yt.backlog_until) : "empty"}${yt.paused_reason ? ` (${yt.paused_reason})` : ""}`,
     `📸 Instagram Reels ready: ${plan.length}`,
     `📝 Jobs waiting for approval: ${waiting}`,
+    ...problems(snap).map((p) => `⚠️ ${p}`),
   ].join("\n");
 }
 
@@ -47,9 +55,10 @@ async function queue(env, now) {
   const okSlot = (s) => Number.isFinite(new Date(s.slot_utc).getTime());
   const bad = plan.filter((s) => !okSlot(s));
   const ig = plan.filter(okSlot).sort((a, b) => new Date(a.slot_utc) - new Date(b.slot_utc));
-  const out = ["▶️ YouTube", ...(yt.length ? yt.map((s) => `${ist(s.publish_at)} - ${s.title || s.clip}`) : ["none scheduled"]),
-    "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${s.title || s.clip}`) : ["none planned"]),
-    ...bad.map((s) => `invalid time - ${s.title || s.clip}`)];
+  const name = (s) => `${s.title || s.clip} [${id8(s.clip)}]`;
+  const out = ["▶️ YouTube", ...(yt.length ? yt.map((s) => `${ist(s.publish_at)} - ${name(s)}`) : ["none scheduled"]),
+    "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${name(s)}`) : ["none planned"]),
+    ...bad.map((s) => `invalid time - ${name(s)}`)];
   return out.join("\n");
 }
 
@@ -60,48 +69,85 @@ async function enqueue(env, cmd, args) {
   return "⏳ queued, runs when the laptop is on";
 }
 
-async function pause(env, now, youtube, facebook) {
-  const snap = await getJSON(env, KEYS.snapshot, {});
-  const future = (snap.scheduled || []).filter((s) => new Date(s.publish_at) > now);
-  await putIfChanged(env, KEYS.paused, true);
-  const r = future.length ? await youtube.holdScheduled(env, future, now) : { held: [], failed: 0 };
+// clips of /skip commands the laptop has not acknowledged yet
+export const pendingSkips = (commands) => new Set(commands.filter((c) => c.cmd === "skip").map((c) => (c.args || [])[0]));
+
+// Holds every future Short and removes every future Facebook Reel that is not held / removed yet.
+// /pause runs it, and so does every laptop sync while paused (the laptop may upload before it hears of the pause).
+// Already-held videos and already-removed Reels are never touched again (a hold costs 50 quota units).
+// `skip`: clips to leave alone (a pending /skip, or a failure that is retried later).
+export async function holdAll(env, snap, now, youtube, facebook, skip = new Set()) {
   const held = await getJSON(env, KEYS.held, []);
-  for (const h of r.held) if (!held.some((x) => x.video_id === h.video_id)) held.push(h);
-  await putIfChanged(env, KEYS.held, held);
-  // Facebook Reels scheduled in the future are deleted; the laptop re-uploads them after resume.
-  // Clips already in fb_reupload were deleted by an earlier pause (the snapshot may still list them): never delete twice.
+  const yt = (snap.scheduled || []).filter((s) => new Date(s.publish_at) > now && !skip.has(s.clip));
+  const todo = yt.filter((s) => !held.some((h) => h.video_id === s.video_id));
+  const r = todo.length ? await youtube.holdScheduled(env, todo, now) : { held: [], failed: 0 };
+  if (r.held.length) { held.push(...r.held); await putIfChanged(env, KEYS.held, held); }
+  // Reels already in fb_reupload were deleted earlier (the snapshot may still list them): never delete twice.
   const re = await getJSON(env, KEYS.fb_reupload, []);
-  const fbAll = (snap.fb_scheduled || []).filter((s) => new Date(s.publish_at) > now);
-  const already = fbAll.filter((s) => re.some((x) => x.clip === s.clip && (!x.video_id || x.video_id === s.video_id)));
-  const fbItems = fbAll.filter((s) => !already.includes(s));
+  const fbAll = (snap.fb_scheduled || []).filter((s) => new Date(s.publish_at) > now && !skip.has(s.clip));
+  const fbTodo = fbAll.filter((s) => !re.some((x) => x.clip === s.clip && (!x.video_id || x.video_id === s.video_id)));
   let fb = { deleted: [], failed: [] };
-  if (fbItems.length) {
-    fb = await facebook.deleteScheduled(env, fbItems, now);
-    for (const d of fb.deleted) {
-      const src = fbItems.find((s) => s.video_id === d.video_id) || {};
-      re.push({ clip: d.clip, video_id: d.video_id, publish_at: src.publish_at });
-    }
+  if (fbTodo.length) {
+    fb = await facebook.deleteScheduled(env, fbTodo, now);
+    for (const d of fb.deleted) re.push({ clip: d.clip, video_id: d.video_id, publish_at: (fbTodo.find((s) => s.video_id === d.video_id) || {}).publish_at });
     if (fb.deleted.length) await putIfChanged(env, KEYS.fb_reupload, re);
   }
+  const ytFailed = todo.filter((s) => !r.held.some((h) => h.video_id === s.video_id)).map((s) => s.clip);
+  return {
+    heldNow: r.held.length, heldTotal: yt.length - todo.length + r.held.length, ytFailed, ytError: r.error,
+    fbNow: fb.deleted.length, fbTotal: fbAll.length - fbTodo.length + fb.deleted.length, fbFailed: fb.failed, fbAny: fbAll.length,
+  };
+}
+
+async function pause(env, now, youtube, facebook) {
+  await putIfChanged(env, KEYS.paused, true);
+  const snap = await getJSON(env, KEYS.snapshot, {});
+  const h = await holdAll(env, snap, now, youtube, facebook, pendingSkips(await getJSON(env, KEYS.commands, [])));
   let fbLine = "";
-  if (fbAll.length) {
-    const reason = !env.IG_TOKEN ? "Facebook not configured" : (fb.failed[0] || {}).error;
+  if (h.fbAny) {
+    const reason = !env.IG_TOKEN ? "Facebook not configured" : (h.fbFailed[0] || {}).error;
     fbLine = `
-${fb.deleted.length + already.length} Facebook Reels removed (re-uploaded after resume)${fb.failed.length ? `, ${fb.failed.length} failed to remove${reason ? ` (${reason})` : ""}` : ""}`;
+${h.fbTotal} Facebook Reels removed (re-uploaded after resume)${h.fbFailed.length ? `, ${h.fbFailed.length} failed to remove${reason ? ` (${reason})` : ""}` : ""}`;
   }
-  return `⏸ Paused: Instagram stopped, ${r.held.length} YouTube Shorts held${r.failed ? `, ${r.failed} failed to hold` : ""}${fbLine}`;
+  const ytFail = h.ytFailed.length ? `, ${h.ytFailed.length} failed to hold${h.ytError ? ` (${h.ytError})` : ""}` : "";
+  return `⏸ Paused: Instagram stopped, ${h.heldTotal} YouTube Shorts held${ytFail}${fbLine}`;
 }
 
 async function resume(env, now, youtube) {
   const held = await getJSON(env, KEYS.held, []);
   await putIfChanged(env, KEYS.paused, false);
   const r = held.length ? await youtube.restoreHeld(env, held, now) : { restored: 0, reschedule: [] };
-  // entries restoreHeld could not handle stay held (it may return them as `remaining`)
-  await putIfChanged(env, KEYS.held, r.remaining || []);
+  // reschedule is written before held: a failure in between leaves the video held (retried), never lost
   const rs = await getJSON(env, KEYS.reschedule, []);
   for (const x of r.reschedule) if (!rs.some((y) => y.video_id === x.video_id)) rs.push({ ...x, publish_at: (held.find((h) => h.video_id === x.video_id) || {}).publish_at });
   await putIfChanged(env, KEYS.reschedule, rs);
+  // entries restoreHeld could not handle stay held (it may return them as `remaining`)
+  await putIfChanged(env, KEYS.held, r.remaining || []);
   return `▶️ Resumed: ${r.restored} YouTube Shorts restored, ${r.reschedule.length} to re-slot when the laptop is on${(r.remaining || []).length ? `, ${r.remaining.length} could not be restored yet (retrying automatically)` : ""}`;
+}
+
+// Resolves an id, or a unique prefix of 4+ characters, against what the laptop last sent. Then the clip is taken
+// off everything the Worker acts on by itself: the Instagram plan, held Shorts (so resume never restores it),
+// re-slots and Facebook re-uploads. The laptop gets the full id for YouTube and Facebook.
+async function skip(env, arg) {
+  const snap = await getJSON(env, KEYS.snapshot, {});
+  const plan = await getJSON(env, KEYS.ig_plan, []);
+  const titles = new Map();
+  for (const x of [...(snap.jobs || []).flatMap((j) => j.clips || []), ...(snap.scheduled || []),
+    ...(snap.fb_scheduled || []), ...(snap.posts || []), ...plan]) {
+    if (x && x.clip && !titles.get(x.clip)) titles.set(x.clip, x.title || "");
+  }
+  const key = arg.toLowerCase();
+  const hits = titles.has(arg) ? [arg] : key.length < 4 ? [] : [...titles.keys()].filter((c) => c.toLowerCase().startsWith(key));
+  if (!hits.length) return `Unknown clip: ${arg}\nUse the id in [brackets] from /queue or /clips <job>.`;
+  if (hits.length > 1) return `Ambiguous: ${arg} matches ${hits.length} clips. Type more of the id.`;
+  const clip = hits[0];
+  for (const k of [KEYS.ig_plan, KEYS.held, KEYS.reschedule, KEYS.fb_reupload]) {
+    const list = k === KEYS.ig_plan ? plan : await getJSON(env, k, []);
+    await putIfChanged(env, k, list.filter((x) => x.clip !== clip));
+  }
+  await enqueue(env, "skip", [clip]);
+  return `⏭ Skipping ${titles.get(clip) || clip} [${id8(clip)}]: off the Instagram plan now. YouTube and Facebook follow when the laptop is on.`;
 }
 
 export async function dispatch(env, name, args, now, deps = { youtube: youtubeMod, analysis: analysisMod }) {
@@ -116,9 +162,12 @@ export async function dispatch(env, name, args, now, deps = { youtube: youtubeMo
     case "add":
       if (!/^https?:\/\/\S+$/.test(words[0] || "")) return "Usage: /add <url> [campaign words]";
       return enqueue(env, "add", words.length > 1 ? [words[0], words.slice(1).join(" ")] : [words[0]]);
-    case "approve": case "skip":
-      if (!words[0]) return `Usage: /${name} <${name === "approve" ? "job" : "clip"}>`;
-      return enqueue(env, name, [words[0]]);
+    case "approve":
+      if (!words[0]) return "Usage: /approve <job>";
+      return enqueue(env, "approve", [words[0]]);
+    case "skip":
+      if (!words[0]) return "Usage: /skip <clip id>";
+      return skip(env, words[0]);
   }
   const fn = deps.analysis && deps.analysis.COMMANDS && deps.analysis.COMMANDS[name];
   return fn ? fn(env, a, now) : HELP;

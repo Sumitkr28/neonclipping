@@ -327,9 +327,18 @@ def uploads_last_24h(state: dict, now: datetime) -> int:
     return n
 
 
+def awaiting_reslot(state: dict, now: datetime) -> int:
+    """Held Shorts whose slot passed during a pause: the Worker hands them back to be re-slotted."""
+    return sum(1 for cid, p in state["posts"].items()
+               if (p.get("youtube") or {}).get("held") and cid not in state["skipped"]
+               and _parse(p["youtube"]["publish_at"]) <= now)
+
+
 def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) -> list[tuple[datetime, Clip]]:
     room = max(0, config["uploads_per_24h"] - uploads_last_24h(state, now))
-    return list(zip(open_youtube_slots(state, config, now), clips))[:room]
+    # the earliest open slots stay free for held Shorts (re-slotted after the sync), or they starve forever
+    slots = open_youtube_slots(state, config, now)[awaiting_reslot(state, now):]
+    return list(zip(slots, clips))[:room]
 
 
 def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | None:
@@ -875,11 +884,12 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
     try:
         svc = yt.service(home)
     except yt.AuthError:
-        log("YouTube not connected: run connect-youtube")
+        _notice(state, "yt", "auth", "YouTube not connected: run connect-youtube", log, events)
         return True
     except Exception as e:
         log(f"YouTube unavailable: {e!r}")
         return False
+    _notice_clear(state, "yt")
     tags = [t.lstrip("#") for t in config["hashtags_youtube"].split()]
     for slot, c in plan_youtube(state, config, clips, now):
         path = data / f"{c.id}.mp4"
@@ -894,7 +904,7 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
             log("YouTube quota exceeded: will retry on a later run")
             return False
         except yt.AuthError as e:
-            log(f"YouTube auth failed: {e}")
+            _notice(state, "yt", "auth", f"YouTube auth failed: {e}", log, events)
             return True
         except Exception as e:
             if is_network_error(e):
@@ -925,6 +935,9 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
     return False
 
 
+IG_TOKEN_MSG = "Instagram token rejected: reconnect Instagram: run connect-instagram <token>"
+
+
 def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -> None:
     slot = due_instagram_slot(state, config, now)
     if slot is None:
@@ -950,7 +963,7 @@ def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -
             media_id, link = ig.post_reel(home, path, instagram_caption(c, channel, config))
         except Exception as e:  # InstagramError, or anything odd (KeyError, timeout, ...)
             if getattr(e, "code", None) == 190:
-                log("Instagram token rejected: reconnect Instagram: run connect-instagram <token>")
+                _notice(state, "ig", "auth", IG_TOKEN_MSG, log, None)
                 return
             if is_network_error(e):
                 log(f"Instagram network problem, will retry on a later run: {e!r}")
@@ -962,6 +975,7 @@ def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -
                 post["failed"] = f"instagram: {e!r}"[:200]
             return
         post["instagram"] = {"media_id": media_id, "permalink": link, "posted_at": _iso(now)}
+        _notice_clear(state, "ig")
         queue.pop(0)
         state["instagram_last_slot"] = _iso(slot)
         log(f"Instagram: {cid} -> {link}")
@@ -985,13 +999,23 @@ FB_PERMS = ("pages_show_list, pages_read_engagement, pages_manage_posts, instagr
 FB_AUTH_CODES = {190, 200, 10}
 
 
-def _fb_notice(state: dict, key: str, text: str, log, events) -> None:
-    """Log every time, tell Telegram once per distinct problem (cleared by the next success)."""
+def _notice(state: dict, plat: str, key: str, text: str, log, events) -> None:
+    """Log every time, tell Telegram once per distinct problem (cleared by the next success).
+    `plat` is yt / ig / fb; <plat>_status goes into the snapshot so /status and the summary show it."""
     log(text)
-    state["fb_status"] = text
-    if state.get("fb_notice") != key:
-        state["fb_notice"] = key
+    state[f"{plat}_status"] = text
+    if state.get(f"{plat}_notice") != key:
+        state[f"{plat}_notice"] = key
         _emit(events, "failed", text)
+
+
+def _notice_clear(state: dict, plat: str) -> None:
+    state.pop(f"{plat}_notice", None)
+    state.pop(f"{plat}_status", None)
+
+
+def _fb_notice(state: dict, key: str, text: str, log, events) -> None:
+    _notice(state, "fb", key, text, log, events)
 
 
 def _fb_done(p: dict) -> bool:
@@ -1007,6 +1031,8 @@ def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None
         return
     todo = [(e["clip"], slot) for slot, e in sorted(state.get("ig_prepared", {}).items())]
     todo += [(cid, None) for cid, p in state["posts"].items() if p.get("fb_dropped")]
+    # a half-finished upload whose Instagram entry is gone (published / handed back): finish it too
+    todo += [(cid, None) for cid, p in state["posts"].items() if p.get("facebook") and not _fb_done(p)]
     used = {p["facebook"]["publish_at"] for p in state["posts"].values() if _fb_done(p)}
     seen = set()
     for cid, target in todo:
@@ -1122,7 +1148,7 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
             container = ig.prepare_reel(home, path, instagram_caption(c, channel, config))
         except Exception as e:
             if getattr(e, "code", None) == 190:
-                log("Instagram token rejected: reconnect Instagram: run connect-instagram <token>")
+                _notice(state, "ig", "auth", IG_TOKEN_MSG, log, events)
                 return
             if is_network_error(e):
                 log(f"Instagram network problem, will retry on a later run: {e!r}")
@@ -1133,6 +1159,7 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
                 _fail(state, cid, post, f"instagram: {e!r}"[:200])
                 _emit(events, "failed", f"Instagram prepare failed 3 times, skipped: {post['title'] or cid}")
             return
+        _notice_clear(state, "ig")
         state["posts"].setdefault(cid, post)
         prepared[_iso(slot)] = {"clip": cid, "container_id": container, "title": post["title"],
                                 "prepared_at": _iso(now)}
@@ -1178,6 +1205,13 @@ def _snapshot_jobs(state: dict, config: dict, data: Path, now: datetime) -> list
             st, why = _clip_state(state, cid, now)
             clips.append({"clip": cid, "title": titles.get(cid, {}).get("title") or title,
                           "viral": viral, "state": st, "reason": why})
+        # only active or recent jobs: every Worker invocation parses the snapshot (10 ms CPU limit)
+        try:
+            recent = _parse(j["added"]) > now - timedelta(days=30)
+        except (KeyError, TypeError, ValueError):  # no usable date: keep the job listed
+            recent = True
+        if not (recent or not j.get("approved") or any(c["state"] in ("waiting", "scheduled") for c in clips)):
+            continue
         out.append({"job": jid, "title": j.get("title", ""), "channel": j.get("channel", ""),
                     "approved": bool(j.get("approved")), "campaign": j.get("campaign", ""),
                     "clips": clips})
@@ -1186,7 +1220,7 @@ def _snapshot_jobs(state: dict, config: dict, data: Path, now: datetime) -> list
 
 def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: datetime,
                        events: list[dict]) -> dict:
-    scheduled, posts, fb_scheduled = [], [], []
+    scheduled, posts, fb_scheduled, backlog = [], [], [], []
     cutoff = now - timedelta(days=30)
     for cid, p in state["posts"].items():
         yt, ig, fbk = p.get("youtube") or {}, p.get("instagram") or {}, p.get("facebook") or {}
@@ -1197,6 +1231,8 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                 and cid not in state["skipped"]:
             scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": yt["video_id"],
                               "publish_at": yt["publish_at"]})
+            if not yt.get("held"):  # a held Short is private: it is no backlog
+                backlog.append(yt["publish_at"])
         stamps = [t for t in (yt.get("uploaded_at"), ig.get("posted_at"),
                                   fbk.get("uploaded_at") if _fb_done(p) else None) if t]
         if stamps and max(_parse(t) for t in stamps) > cutoff:
@@ -1219,10 +1255,10 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                        and c.id not in state["posts"] and c.id not in state["skipped"])
     snapshot = {
         "last_run": state.get("last_run"), "paused": bool(state.get("bot_paused")),
-        "youtube": {"connected": (home / "youtube_token.json").exists(),
+        "youtube": {"connected": (home / "youtube_token.json").exists() and not state.get("yt_status"),
                     "paused_reason": state.get("youtube_paused"),
-                    "backlog_until": max((s["publish_at"] for s in scheduled), default=None)},
-        "instagram": {"connected": ig_ok},
+                    "backlog_until": max(backlog, default=None), "error": state.get("yt_status")},
+        "instagram": {"connected": ig_ok and not state.get("ig_status"), "error": state.get("ig_status")},
         "facebook": {"connected": fb_ok, "error": state.get("fb_status")},
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
         "disks": disk_usage(),
@@ -1285,8 +1321,16 @@ def _apply_ig_result(state: dict, config: dict, r: dict, data: Path, log) -> Non
         log(f"Instagram: {cid} was {r.get('status')} ({r.get('error', '')}); it will be prepared again")
 
 
-def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log, fb=None) -> tuple[bool, str]:
+def _known_clip(state: dict, clip: str, data: Path) -> bool:
+    return clip in state["posts"] or any(c.id == clip for jid, j in state["jobs"].items()
+                                         for c in job_clips(jid, data, source_key(j)))
+
+
+def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log, fb=None,
+              data: Path = DATA) -> tuple[bool, str]:
     """(done, text). done False means a network problem: keep the command for the next sync."""
+    if not _known_clip(state, clip, data):  # a typo must not end up in `skipped`
+        return True, f"Unknown clip: {clip}"
     p = state["posts"].get(clip) or {}
     y = p.get("youtube") or {}
     yt_failed = False
@@ -1320,7 +1364,7 @@ def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log, fb=Non
 
 
 def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: Path,
-                   log, fb=None) -> tuple[bool, str]:
+                   log, fb=None, data: Path = DATA) -> tuple[bool, str]:
     cmd, args = c.get("cmd"), [str(a) for a in c.get("args") or []]
     try:
         if cmd == "add":
@@ -1332,7 +1376,7 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
             approve(args[0], state, config, home)
             return True, f"Approved {args[0]}. Its clips will post automatically."
         if cmd == "skip":
-            return _cmd_skip(state, args[0], now, yt, home, log, fb)
+            return _cmd_skip(state, args[0], now, yt, home, log, fb, data)
     except (KeyError, IndexError):
         return True, f"Unknown job or clip: {args[0] if args else ''}"
     except Exception as e:
@@ -1348,6 +1392,8 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
     for p in state["posts"].values():  # mark all first: a network break must not leave some unmarked
         if (p.get("youtube") or {}).get("video_id") in ids:
             p["youtube"]["held"] = True
+    if state.get("bot_paused"):
+        return  # paused again before this run: keep them held; they are re-slotted after /resume
     for it in items:
         vid = it.get("video_id")
         cid, p = next(((k, v) for k, v in state["posts"].items()
@@ -1356,7 +1402,7 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
             continue
         y = p["youtube"]
         if y.get("publish_at") and _parse(y["publish_at"]) > now and not y.get("unscheduled"):
-            y.pop("held")
+            y.pop("held", None)  # a repeated video_id was already handled
             continue  # already re-slotted: the Worker entry just has not been cleared yet
         slots = open_youtube_slots(state, config, now)
         if not slots:
@@ -1369,6 +1415,9 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
             log(f"Reschedule {cid} failed: {e!r}")
             if is_network_error(e):
                 break
+            if getattr(getattr(e, "resp", None), "status", 0) == 404:  # deleted on YouTube: stop reserving a slot
+                state["skipped"][cid] = "deleted on YouTube while held"
+                _emit(events, "failed", f"{p.get('title') or cid} is gone from YouTube, so it was not re-slotted.")
             continue
         for k in [k for k, v in state["youtube_slots"].items() if v == cid]:
             del state["youtube_slots"][k]
@@ -1384,49 +1433,69 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
 
 
 def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt, home: Path,
-                        data: Path, log, events: list, fb=None) -> None:
+                        data: Path, log, events: list, fb=None) -> bool:
+    """Each step (and each item) is applied on its own: one bad entry must not block the others.
+    Returns False when anything failed, so the caller skips cleanup on possibly stale state."""
+    ok = True
+
+    def step(name, fn, *a, critical=True):
+        nonlocal ok
+        try:
+            fn(*a)
+        except Exception as e:
+            ok = ok and not critical
+            log(f"Bot response: {name} not applied: {e!r}")
+
     acks = _acks(state)
-    for r in resp.get("ig_results") or []:
+
+    def ig_result(r):
         container = r.get("container_id")
-        if not container:
-            continue
-        if container not in acks["ig_results"]:  # applied once; the ack goes out on the next sync
-            try:
-                _apply_ig_result(state, config, r, data, log)
-            except Exception as e:
-                log(f"Instagram result for {r.get('clip')} not applied: {e!r}")
-                continue
+        if container and container not in acks["ig_results"]:  # applied once; acked on the next sync
+            _apply_ig_result(state, config, r, data, log)
             acks["ig_results"].append(container)
-    for c in resp.get("commands") or []:
+
+    def command(c):
         cid = c.get("id")
         if not cid or cid in acks["commands"]:
-            continue
-        done, text = _apply_command(state, config, c, now, yt, home, log, fb)
+            return
+        done, text = _apply_command(state, config, c, now, yt, home, log, fb, data)
         if done:
             acks["commands"].append(cid)
             _emit(events, "command_result", text)
-    if "paused" in resp:
-        state["bot_paused"] = bool(resp["paused"])
-    if "held" in resp:
-        state["youtube_held"] = list(resp["held"] or [])
-        held = {h.get("video_id") for h in state["youtube_held"] if isinstance(h, dict)}
-        held |= {i.get("video_id") for i in resp.get("reschedule") or [] if isinstance(i, dict)}
-        held.discard(None)
-        for p in state["posts"].values():  # held (or about to be re-slotted) keeps its files; others are free
-            y = p.get("youtube")
-            if y:
-                if y.get("video_id") in held:
-                    y["held"] = True
-                else:
-                    y.pop("held", None)
-    _apply_reschedule(state, config, resp.get("reschedule") or [], now, yt, home, log, events)
-    # the Worker already deleted that video: record it even while paused (it protects the file from
-    # clean.ps1); _facebook_pass waits for the unpause before uploading again
-    for it in resp.get("fb_reupload") or []:
+
+    def paused_and_held():
+        if "paused" in resp:
+            state["bot_paused"] = bool(resp["paused"])
+        if "held" in resp:
+            state["youtube_held"] = list(resp["held"] or [])
+            held = {h.get("video_id") for h in state["youtube_held"] if isinstance(h, dict)}
+            held |= {i.get("video_id") for i in resp.get("reschedule") or [] if isinstance(i, dict)}
+            held.discard(None)
+            for p in state["posts"].values():  # held (or about to be re-slotted) keeps its files; others are free
+                y = p.get("youtube")
+                if y:
+                    if y.get("video_id") in held:
+                        y["held"] = True
+                    else:
+                        y.pop("held", None)
+
+    def fb_reupload(it):
+        # the Worker already deleted that video: record it even while paused (it protects the file from
+        # clean.ps1); _facebook_pass waits for the unpause before uploading again
         p = state["posts"].get(it.get("clip")) or {}
         if it.get("video_id") and (p.get("facebook") or {}).get("video_id") == it["video_id"]:
             p.setdefault("fb_dropped", []).append(it["video_id"])
             p.pop("facebook")
+
+    for r in resp.get("ig_results") or []:
+        step("an Instagram result", ig_result, r, critical=False)  # retried next sync; files unaffected
+    for c in resp.get("commands") or []:
+        step("a command", command, c)
+    step("pause/held", paused_and_held)
+    step("reschedule", _apply_reschedule, state, config, resp.get("reschedule") or [], now, yt, home, log, events)
+    for it in resp.get("fb_reupload") or []:
+        step("a Facebook re-upload", fb_reupload, it)
+    return ok
 
 
 def _bot_sync(state, config, home, data, now, events, yt, log, bot, fb=None) -> bool:
@@ -1444,12 +1513,25 @@ def _bot_sync(state, config, home, data, now, events, yt, log, bot, fb=None) -> 
         return False
     new_events: list[dict] = []
     try:
-        apply_sync_response(state, config, resp, now, yt, home, data, log, new_events, fb)
-    except Exception as e:
+        ok = apply_sync_response(state, config, resp, now, yt, home, data, log, new_events, fb)
+    except Exception as e:  # e.g. a response that is not a dict at all
         log(f"Bot response not fully applied: {e!r}")
-        return False  # state may be stale (paused/held not applied): no cleanup this run
+        ok = False
+    # replies made so far go out on the next sync even when a later step failed
     state["bot_events"] = (state["bot_events"] + new_events)[-200:]
-    return True
+    return ok  # False: state may be stale (paused/held not applied), so no cleanup this run
+
+
+def _learn_pause(state: dict, home: Path, bot, log) -> None:
+    """Ask the Worker whether /pause was sent before posting anything: the sync at the end of the run
+    is too late (uploads would already be scheduled publicly). On failure the last known value is kept."""
+    try:
+        r = bot.state(home)
+        if not isinstance(r, dict) or not isinstance(r.get("paused"), bool):
+            raise ValueError("unexpected /state answer")
+        state["bot_paused"] = r["paused"]
+    except Exception as e:  # BotError never carries the secret
+        log(f"Bot pause check failed, keeping paused={bool(state.get('bot_paused'))}: {e}")
 
 
 def _clean_step(state, config, data, home, now, events, log) -> None:
@@ -1527,6 +1609,8 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
         state["skipped"].update(skipped)
         for cid, why in skipped.items():
             log(f"Skipped {cid}: {why}")
+        if bot_configured(home):  # right before posting: the titles step above can take minutes
+            _learn_pause(state, home, bot, log)
         yt_down = False
         if config["youtube_enabled"]:
             try:
@@ -1664,24 +1748,41 @@ def _cmd_preview(job: str, home: Path = HOME, data: Path = DATA, gemini=autopost
     return "\n".join(notes + [preview(job, state, config, data=data, home=home)])
 
 
-def _cmd_add(url: str, campaign: str = "") -> None:
-    scratch = {"jobs": {}}
-    config, known = load_config(), load_state()
-    job = add_video(url, scratch, config, say=print, known=known)
-    if campaign:
-        scratch["jobs"][job]["campaign"] = campaign
-
-    def record(s, c):
-        s["jobs"][job] = scratch["jobs"][job]
-        if bot_configured(HOME):
-            s.setdefault("bot_events", []).append({"kind": "added", "text": (
-                f"Added: {scratch['jobs'][job].get('title') or job}"
-                + (f" (campaign {campaign})" if campaign else "") + ". Clips are being made.")})
+def _add_failed(home: Path, url: str, e: BaseException) -> None:
+    """/add from Telegram runs detached with no console: queue a `failed` event with the reason."""
+    if not bot_configured(home):
+        return
+    first = (str(e).strip().splitlines() or [type(e).__name__])[0]  # e.g. yt-dlp's bot check, "already added"
+    text = f"Could not add {url}: {first}"[:300]
     try:
-        _mutate_state(HOME, record)
+        _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "failed", "text": text}))
+    except Exception:
+        pass  # state is busy or damaged: the console (when there is one) still shows the error
+
+
+def _cmd_add(url: str, campaign: str = "", home: Path | None = None) -> None:
+    home = home or HOME
+    try:
+        scratch = {"jobs": {}}
+        config, known = load_config(home), load_state(home)
+        job = add_video(url, scratch, config, say=print, known=known)
+        if campaign:
+            scratch["jobs"][job]["campaign"] = campaign
+
+        def record(s, c):
+            s["jobs"][job] = scratch["jobs"][job]
+            if bot_configured(home):
+                s.setdefault("bot_events", []).append({"kind": "added", "text": (
+                    f"Added: {scratch['jobs'][job].get('title') or job}"
+                    + (f" (campaign {campaign})" if campaign else "") + ". Clips are being made.")})
+        try:
+            _mutate_state(home, record)
+        except Exception as e:
+            raise RuntimeError(f"Job {job} was made but not recorded ({e}); "
+                               f"run: autopost.py adopt {job}") from e
     except Exception as e:
-        raise RuntimeError(f"Job {job} was made but not recorded ({e}); "
-                           f"run: autopost.py adopt {job}") from e
+        _add_failed(home, url, e)
+        raise
     if scratch["jobs"][job]["approved"]:
         print(f"Added job {job}. It will post automatically once its clips are ready.")
     else:
@@ -1746,6 +1847,33 @@ def _save_bot(home: Path, **fields) -> None:
     _write_json_atomic(home / "bot.json", {**_read_json(home / "bot.json"), **fields})
 
 
+def _known_secrets(home: Path, stdin: str | None = None) -> list[str]:
+    """Every secret value this laptop holds (and any sent on stdin), longest first, for scrubbing."""
+    bot = _read_json(home / "bot.json")
+    vals = [_read_text(home / "telegram_token.txt"), bot.get("secret"), bot.get("webhook_secret"),
+            *_platform_secrets(home).values()]
+    try:
+        vals += [str(v) for v in json.loads(stdin).values()] if stdin else []
+    except (ValueError, AttributeError):
+        pass
+    return sorted({v for v in vals if v and len(v) > 3}, key=len, reverse=True)
+
+
+def _tool_failure(step: str, r, home: Path, stdin: str | None = None) -> RuntimeError:
+    """The last lines of wrangler's own output say what went wrong; secrets are scrubbed anyway."""
+    out = ((getattr(r, "stdout", "") or "") + "\n" + (getattr(r, "stderr", "") or "")).strip()
+    for secret in _known_secrets(home, stdin):
+        out = out.replace(secret, "***")
+    tail = "\n".join(out.splitlines()[-15:])
+    msg = f"{step} failed (exit {r.returncode})"
+    if tail:
+        msg += "\n--- last lines of the output ---\n" + tail + "\n---"
+    if re.search(r"workers\.dev subdomain|register a workers\.dev|onboard", out, re.I):
+        msg += ("\nYour Cloudflare account has no workers.dev subdomain yet. Create one (free): Cloudflare "
+                "dashboard -> Workers & Pages -> choose a subdomain, then run connect-telegram again.")
+    return RuntimeError(msg + f"\nFull wrangler logs: {Path(home) / 'wrangler-logs'}")
+
+
 def _kv_namespace(run_cmd, home: Path, root: Path) -> str:
     kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root), "capture_output": True, "text": True}
     r = run_cmd([NPX, "wrangler", "kv", "namespace", "create", "AUTOPOST"], **kw)
@@ -1756,7 +1884,7 @@ def _kv_namespace(run_cmd, home: Path, root: Path) -> str:
             raise RuntimeError("could not find the KV namespace id in wrangler's output")
         return m.group(1)
     if "already exists" not in out.lower():
-        raise RuntimeError(f"creating the KV namespace failed (exit {r.returncode})")
+        raise _tool_failure("creating the KV namespace", r, home)
     # a lost kv_id: the namespace exists from an earlier run, so find it by title
     r = run_cmd([NPX, "wrangler", "kv", "namespace", "list"], **kw)
     try:
@@ -1770,7 +1898,7 @@ def _kv_namespace(run_cmd, home: Path, root: Path) -> str:
 
 def _wrangler(run_cmd, root: Path, step: str, *argv: str, stdin: str | None = None,
               capture: bool = True, home: Path | None = None) -> str:
-    """Runs a command in bot/. Failures name the step only: output may hold secrets."""
+    """Runs a command in bot/. A failure shows the scrubbed end of the output (see _tool_failure)."""
     kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root)}
     if capture:
         kw.update(capture_output=True, text=True)
@@ -1778,7 +1906,7 @@ def _wrangler(run_cmd, root: Path, step: str, *argv: str, stdin: str | None = No
         kw["input"] = stdin
     r = run_cmd(list(argv), **kw)
     if r.returncode != 0:
-        raise RuntimeError(f"{step} failed (exit {r.returncode})")
+        raise _tool_failure(step, r, home, stdin)
     return (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "") if capture else ""
 
 
@@ -1845,7 +1973,10 @@ def connect_telegram(home: Path, root: Path, run_cmd=subprocess.run, http=None, 
                         GENERATED_TOML, home=home)
         m = re.search(r"https://[A-Za-z0-9.-]+\.workers\.dev", out)
         if not m:
-            raise RuntimeError("could not find the workers.dev address in wrangler's output")
+            raise RuntimeError("could not find the workers.dev address in wrangler's output. If your Cloudflare "
+                               "account has no workers.dev subdomain yet, create one (free): Cloudflare dashboard "
+                               "-> Workers & Pages -> choose a subdomain, then run connect-telegram again. "
+                               f"Full wrangler logs: {Path(home) / 'wrangler-logs'}")
         worker_url = m.group(0)
         _bulk(run_cmd, home, root, {"TELEGRAM_TOKEN": token, "WEBHOOK_SECRET": webhook_secret,
                                     "LAPTOP_SECRET": laptop_secret, "PAIR_CODE": pair_code,

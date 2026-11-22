@@ -325,8 +325,8 @@ class TestPrepare(Run):
         super().setUp()
         self.home.mkdir(parents=True, exist_ok=True)
         (self.home / "bot.json").write_text(json.dumps({"worker_url": "https://w", "secret": "s"}))
-        p = mock.patch("autopost_bot.sync", side_effect=autopost_bot.BotError("offline", transient=True))
-        p.start()  # no network in tests: the end-of-run bot sync fails fast and is isolated
+        p = mock.patch("autopost_bot._request", side_effect=autopost_bot.BotError("offline", transient=True))
+        p.start()  # no network in tests: the pause check and the end-of-run sync fail fast, isolated
         self.addCleanup(p.stop)
 
     def post(self, cid, viral, at, **extra):
@@ -520,9 +520,9 @@ class TestReviewAndAdd(Run):
 
         def fail(*a, **k):
             raise RuntimeError("busy")
-        autopost.add_video, autopost.load_config, autopost._mutate_state = fake_add, lambda: {}, fail
+        autopost.add_video, autopost.load_config, autopost._mutate_state = fake_add, lambda *a: {}, fail
         with self.assertRaises(RuntimeError) as cm:
-            autopost._cmd_add("u")
+            autopost._cmd_add("u", home=self.home)
         self.assertIn("autopost.py adopt J1", str(cm.exception))
 
     def test_mutate_state_waits_then_gives_up_while_locked(self):

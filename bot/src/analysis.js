@@ -6,9 +6,13 @@ import * as geminiMod from "./gemini.js";
 const DAY = 86400000;
 const defaults = { youtube: youtubeMod, instagram: instagramMod, gemini: geminiMod };
 
-const istDay = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(d));
-const istTime = (iso) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
-const n = (x) => (x || 0).toLocaleString("en-US");
+// built once: creating Intl formatters (toLocaleString makes one per call) is expensive (10 ms CPU limit)
+const IST_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
+const IST_TIME = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
+const NUM = new Intl.NumberFormat("en-US");
+const istDay = (d) => IST_DAY.format(new Date(d));
+const istTime = (iso) => IST_TIME.format(new Date(iso));
+const n = (x) => NUM.format(x || 0);
 const postedAt = (p) => [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0];
 const ytLink = (id) => `https://youtube.com/shorts/${id}`;
 const money = (x) => `$${x.toFixed(2)}`;
@@ -27,7 +31,8 @@ const recent = (posts, now, ms) => posts.filter((p) => { const t = postedAt(p); 
 async function load(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
   const views = await latestViews(env, now);
-  const posts = (snap.posts || []).map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
+  const posts = (snap.posts || []).map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null,
+    fb: views[p.clip]?.facebook ?? null, igDenied: !!views[p.clip]?.ig_denied }));
   return { snap, posts, campaigns: snap.campaigns || [] };
 }
 
@@ -70,8 +75,9 @@ export const COMMANDS = {
       `Instagram: ${n(sum(day, "ig"))} / ${n(sum(week, "ig"))}`,
       `Facebook: ${n(sum(day, "fb"))} / ${n(sum(week, "fb"))}`,
     ];
+    // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
-    if (ig.length && ig.every((p) => p.ig == null)) out.push("Instagram views need reconnecting with insights permission");
+    if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");
     if (!posts.length) out.push("No posts yet.");
     return out.join("\n");
   },
@@ -165,6 +171,7 @@ export const COMMANDS = {
     const j = jobs.find((x) => x.job === key) || jobs.find((x) => x.job.startsWith(key));
     if (!j) return `No job matching ${key}`;
     return [`${j.title || j.job}${j.approved ? "" : " (not approved)"}`, ...(j.clips || []).map((c) =>
-      `${c.state} - ${c.title || c.clip}${c.viral != null ? ` (viral ${c.viral})` : ""}${c.reason ? ` - ${c.reason}` : ""}`)].join("\n");
+      `${c.state} - ${c.title || c.clip}${c.viral != null ? ` (viral ${c.viral})` : ""}${c.reason ? ` - ${c.reason}` : ""} [${String(c.clip || "").slice(0, 8)}]`),
+    "Skip one with /skip <id in brackets>"].join("\n");
   },
 };

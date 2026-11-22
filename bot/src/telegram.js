@@ -28,10 +28,11 @@ function split(text, max = 4000) {
   return parts;
 }
 
-export async function send(env, text) {
-  const chat = await getJSON(env, KEYS.chat_id, null);
+// `chat` skips the KV read (pairing: KV may not show the new chat_id yet). Every text is redacted.
+export async function send(env, text, chat = null) {
+  if (chat == null) chat = await getJSON(env, KEYS.chat_id, null);
   if (chat == null || !env.TELEGRAM_TOKEN || !String(text).trim()) return;
-  for (const part of split(text)) {
+  for (const part of split(redact(env, text))) {
     try {
       const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendMessage`, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -51,14 +52,14 @@ export async function handleUpdate(env, update, now) {
     // one-time pairing: only /start <PAIR_CODE>; everything else ignored silently
     if (m2 && m2[1] === "start" && safeEqual((m2[2] || "").trim(), env.PAIR_CODE)) {
       await putIfChanged(env, KEYS.chat_id, m.chat.id);
-      await send(env, "✅ Paired. Send /help to see what I can do.");
+      await send(env, "✅ Paired. Send /help to see what I can do.", m.chat.id);
     }
     return;
   }
   if (m.chat.id !== paired) return;
-  if (!m2) { await send(env, await dispatch(env, "help", "", now)); return; }
+  if (!m2) { await send(env, await dispatch(env, "help", "", now), paired); return; }
   let reply;
   try { reply = await dispatch(env, m2[1].toLowerCase(), (m2[2] || "").trim(), now); }
   catch (e) { reply = `⚠️ /${m2[1]} failed: ${redact(env, e && e.message || e).slice(0, 200)}`; }
-  await send(env, reply);
+  await send(env, reply, paired);
 }
