@@ -487,7 +487,7 @@ class TestReviewAndAdd(Run):
         self.assertFalse(self.state["jobs"]["j"]["approved"])
 
     def test_add_video_make_body(self):
-        for found, layout in ((True, "stack"), (False, "blur")):
+        for found, layout in ((True, "bottom"), (False, "fill")):
             neon, state = FakeNeon(found), {"jobs": {}}
             job = autopost.add_video("https://youtu.be/x", state, self.config, neon, info)
             b = neon.body
@@ -496,7 +496,7 @@ class TestReviewAndAdd(Run):
             self.assertEqual(("cam" in b, "game" in b), (found, found))
             self.assertEqual((b["language"], b["mode"], b["count"], b["min_len"], b["max_len"],
                               b["caption_style"], b["moment_profile"]),
-                             ("en", "deep", 8, 30, 60, "gta", "balanced"))
+                             ("en", "deep", 8, 30, 60, "hormozi", "balanced"))
             self.assertEqual(b["url"], "https://youtu.be/x")
             rec = state["jobs"]["makejob"]
             self.assertEqual((rec["title"], rec["channel"], rec["approved"]), ("Title", "Chan", False))

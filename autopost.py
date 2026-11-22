@@ -64,7 +64,8 @@ DEFAULT_CONFIG = {
     "hashtags_youtube": "#GTA6 #GTA #gaming #shorts",
     "hashtags_instagram": "#GTA6 #GTA #gaming #reels",
     "make": {"count": 8, "min_len": 30, "max_len": 60, "mode": "deep",
-             "caption_style": "gta", "language": "en", "moment_profile": "balanced"},
+             # user's choice: Hormozi subtitles (white, cyan pop on the spoken word, thick outline)
+             "caption_style": "hormozi", "language": "en", "moment_profile": "balanced"},
     "neon_url": "http://127.0.0.1:8770",
     "gemini_models": autopost_gemini.MODELS_DEFAULT,
     "gemini_enabled": True,
@@ -72,6 +73,8 @@ DEFAULT_CONFIG = {
     "uploads_per_24h": 6,
     "instagram_prepare_hours": 20,
     "campaigns": [],
+    "layout_facecam": "bottom",     # gameplay on top, webcam below (user's choice)
+    "layout_no_facecam": "fill",    # full 9:16 centre crop: no blurred bars
     "auto_clean": True,
 }
 
@@ -699,13 +702,14 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         if time.monotonic() > deadline:
             raise TimeoutError("download took longer than 30 minutes")
         time.sleep(3)
-    body = {**config["make"], "url": url, "layout": "blur"}
+    # user's choice: gameplay on top / webcam below; no webcam -> fill the 9:16 frame (sides cropped, no empty bars)
+    body = {**config["make"], "url": url, "layout": config.get("layout_no_facecam", "fill")}
     try:
         fc = neon.detect(j["id"])
-    except Exception:  # no facecam info is fine: blur layout works for any video
+    except Exception:  # no facecam info is fine: the no-facecam layout works for any video
         fc = {}
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
-        body.update(layout="stack", cam=fc["cam"], game=fc["game"])
+        body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
     return job
