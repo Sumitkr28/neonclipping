@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 import contextlib
 import io
 import unittest
@@ -583,6 +585,364 @@ class TestReviewAndAdd(Run):
         self.write_job("j", [], approve=False)
         autopost.adopt("j", self.state, self.config, info, self.data)
         self.assertEqual(self.state["jobs"]["j"]["url"], "https://youtu.be/x")
+
+
+def H(name):
+    """A uuid4-style hex id, like the ones NeonClipping makes."""
+    return hashlib.md5(name.encode()).hexdigest()
+
+
+DISKS = {"C": {"free_gb": 34.9, "total_gb": 118.0}, "D": {"free_gb": 571.0, "total_gb": 931.0}}
+OLD = "2026-11-19T20:00:00Z"   # ET day already past at NOW
+TODAY = "2026-11-21T23:00:00Z"  # ET day still open at NOW
+A, B, C_, M, SRC = H("a"), H("b"), H("c"), H("m"), H("src1")
+J = H("j")
+
+
+class TestAutoClean(Run):
+    def job(self, cids=(A,), source=SRC, job=J, status="done", tracked=True):
+        self.write_job(job, [self.clip(c, i * 100, i * 100 + 40) for i, c in enumerate(cids)], status=status)
+        if not tracked:
+            del self.state["jobs"][job]
+        p = self.data / f"{job}.state.json"
+        rec = json.loads(p.read_text())
+        rec["source_id"] = source
+        p.write_text(json.dumps(rec))
+        for name in (f"{source}.mp4", f"{job}-preview/x.bin", f"{job}/t.bin"):
+            (self.data / name).parent.mkdir(exist_ok=True)
+            (self.data / name).write_bytes(b"y" * 1000)
+        for c in cids:
+            for ext in (".json", ".srt", ".ass", ".vtt"):
+                (self.data / f"{c}{ext}").write_bytes(b"z")
+
+    def post(self, cid, yt_at=OLD, ig=True, **extra):
+        self.state["posts"][cid] = {**queued(0, 40), "youtube": {"video_id": "v" + cid, "publish_at": yt_at, **extra},
+                                    **({"instagram": {"media_id": "m"}} if ig else {})}
+
+    def clean(self, **cfg):
+        return autopost.auto_clean(self.state, {**self.config, **cfg}, self.data, self.home, NOW)
+
+    def exists(self, name):
+        return (self.data / name).exists()
+
+    def test_auto_clean_deletes_clip_after_both_platforms(self):
+        self.job((A, B))
+        self.post(A)
+        freed, done = self.clean()
+        self.assertGreater(freed, 0)
+        self.assertFalse(any(self.exists(f"{A}{e}") for e in autopost.CLIP_EXTS))
+        self.assertTrue(self.exists(f"{B}.mp4"))
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+        self.assertEqual(done, [])
+
+    def test_auto_clean_keeps_clip_waiting_for_instagram(self):
+        self.job()
+        self.post(A, yt_at=TODAY, ig=False)
+        self.assertEqual(self.clean(), (0, []))
+        self.assertTrue(self.exists(f"{A}.mp4"))
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+
+    def test_auto_clean_deletes_clip_when_instagram_day_passed(self):
+        self.job()
+        self.post(A, ig=False)
+        self.clean()
+        self.assertFalse(self.exists(f"{A}.mp4"))
+        self.state["ig_prepared"] = {"2026-11-22T13:00:00Z": {"clip": A, "container_id": "c"}}
+        self.job()
+        self.clean()
+        self.assertTrue(self.exists(f"{A}.mp4"))  # prepared for Instagram: guard keeps it
+
+    def test_auto_clean_deletes_source_when_all_clips_done(self):
+        self.job((A, B, C_))
+        self.post(A)
+        self.state["skipped"][B] = "no AI title/hook"
+        self.state["posts"][C_] = {**queued(200, 240), "failed": "boom"}
+        freed, done = self.clean()
+        self.assertEqual(done, ["T"])
+        for n in (f"{SRC}.mp4", J, f"{J}-preview"):
+            self.assertFalse(self.exists(n), n)
+        self.assertTrue(self.exists(f"{J}.state.json"))
+        self.assertGreaterEqual(freed, 3000)
+        self.assertEqual(self.clean(), (0, []))  # second run: nothing new, no repeated title
+
+    def test_auto_clean_never_touches_untracked_or_running_jobs(self):
+        U, R, W = H("u"), H("r"), H("w")
+        self.job((U,), source=H("srcU"), job=H("untracked"), tracked=False)
+        self.post(U)
+        self.job((R,), source=H("srcR"), job=H("running"), status="running")
+        self.post(R)
+        self.job((W,), source=H("srcW"), job=H("waiting"))
+        self.state["posts"][W] = queued(0, 40)
+        self.assertEqual(self.clean(), (0, []))
+        for n in (f"{U}.mp4", f"{H('srcU')}.mp4", f"{R}.mp4", f"{H('srcR')}.mp4", f"{W}.mp4",
+                  f"{H('srcW')}.mp4", f"{H('untracked')}-preview"):
+            self.assertTrue(self.exists(n), n)
+
+    def test_auto_clean_off_when_config_false(self):
+        self.job()
+        self.post(A)
+        self.assertEqual(self.clean(auto_clean=False), (0, []))
+        self.assertTrue(self.exists(f"{A}.mp4"))
+
+    def test_auto_clean_emits_freed_event(self):
+        self.job()
+        self.post(A)
+        autopost.save_state(self.state, self.home)
+        seen = []
+        with mock.patch.object(autopost, "disk_usage", return_value=DISKS), \
+                mock.patch.object(autopost, "_emit", lambda ev, k, t: seen.append((k, t))):
+            autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data)
+        self.assertEqual([k for k, _ in seen if k == "info"], ["info"])
+        self.assertIn("Freed", next(t for k, t in seen if k == "info"))
+        self.assertFalse(self.exists(f"{SRC}.mp4"))
+
+    def test_freed_event_includes_drive_space(self):
+        self.job()
+        self.post(A)
+        autopost.save_state(self.state, self.home)
+        with mock.patch.object(autopost, "disk_usage", return_value=DISKS):
+            log = autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data)
+        line = next(x for x in log if "Freed" in x)
+        self.assertIn("C: 34.9/118 GB free · D: 571/931 GB free", line)
+        self.assertIn("(T: done on YouTube + Instagram)", line)
+
+    def test_snapshot_has_disks(self):
+        with mock.patch.object(autopost, "disk_usage", return_value=DISKS):
+            p = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])
+        self.assertEqual(p["snapshot"]["disks"], DISKS)
+
+    def test_shared_source_kept_while_other_tracked_job_runs(self):
+        self.job((A,), source=J, job=J)  # J's own source is also the running job's cached source
+        self.post(A)
+        self.job((B,), source=J, job=H("run2"), status="running")
+        self.clean()
+        self.assertTrue(self.exists(f"{J}.mp4"))
+
+    def test_shared_source_kept_when_untracked_job_owns_it(self):
+        self.job((M,), source=M, job=M, tracked=False)
+        self.job((A,), source=M, job=J)
+        self.post(A)
+        self.clean()
+        self.assertTrue(self.exists(f"{M}.mp4"))
+
+    def test_shared_source_deleted_when_both_tracked_jobs_finished(self):
+        self.job((A,), source=SRC, job=J)
+        self.job((B,), source=SRC, job=H("j2"))
+        self.post(A)
+        self.post(B)
+        self.clean()
+        self.assertFalse(self.exists(f"{SRC}.mp4"))
+
+    def test_held_clip_is_kept_then_posts_after_reschedule(self):
+        self.job()
+        self.post(A, ig=False)
+        autopost.apply_sync_response(self.state, self.config, {"held": [{"video_id": "v" + A}]},
+                                     NOW, None, self.home, self.data, lambda *_: None, [])
+        self.assertTrue(self.state["posts"][A]["youtube"]["held"])
+        self.assertIn(f"{A}.mp4", autopost.files_to_keep(self.state, self.config, self.data, self.home, NOW))
+        self.assertEqual(self.clean(), (0, []))
+        self.assertTrue(self.exists(f"{A}.mp4"))
+        self.state["youtube_slots"] = {}
+        autopost._apply_reschedule(self.state, self.config, [{"video_id": "v" + A}], NOW, mock.Mock(),
+                                   self.home, lambda *_: None, [])
+        self.assertNotIn("held", self.state["posts"][A]["youtube"])
+        self.assertIn(f"{A}.mp4", autopost.files_to_keep(self.state, self.config, self.data, self.home, NOW))
+
+    def test_bot_paused_skips_cleanup(self):
+        self.job()
+        self.post(A)
+        self.state["bot_paused"] = True
+        self.assertEqual(self.clean(), (0, []))
+        self.assertTrue(self.exists(f"{A}.mp4"))
+
+    def test_youtube_paused_skips_cleanup(self):
+        self.job()
+        self.post(A)
+        self.state["youtube_paused"] = "locked"
+        self.assertEqual(self.clean(), (0, []))
+        self.assertTrue(self.exists(f"{A}.mp4"))
+
+    def test_malformed_ids_refused_and_nothing_deleted(self):
+        (self.data / "autopost").mkdir(exist_ok=True)
+        (self.data / "autopost" / "state.json").write_text("{}")
+        for bad in ("C:zz", "autopost", "../x"):
+            self.job()
+            p = self.data / f"{J}.state.json"
+            rec = json.loads(p.read_text())
+            rec["source_id"] = bad
+            p.write_text(json.dumps(rec))
+            self.post(A)
+            self.clean()
+            self.assertTrue(self.exists("autopost/state.json"), bad)
+            self.assertTrue(self.exists(f"{J}-preview"), bad)
+        # a bad job id is refused too
+        self.state["jobs"]["autopost"] = self.state["jobs"][J]
+        self.clean()
+        self.assertTrue(self.exists("autopost/state.json"))
+
+    def test_partial_rmtree_failure_counts_only_what_was_freed(self):
+        d = self.data / "folder"
+        d.mkdir()
+        (d / "a.bin").write_bytes(b"x" * 100)
+        (d / "b.bin").write_bytes(b"x" * 300)
+
+        def boom(path, *a, **k):
+            (d / "a.bin").unlink()
+            raise PermissionError("locked")
+        with mock.patch.object(autopost.shutil, "rmtree", boom):
+            self.assertEqual(autopost._rm(d), 100)
+
+    def test_sizes_use_gib_like_explorer(self):
+        self.assertEqual(autopost._size_text(3 * 2**30 // 2), "1.5 GB")
+        self.assertEqual(autopost._size_text(5 * 2**20), "5 MB")
+
+    def bot_home(self, youtube=False):
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "bot.json").write_text(json.dumps({"worker_url": "https://w", "secret": "s"}))
+        (self.home / "config.json").write_text(json.dumps({"instagram_enabled": False, "youtube_enabled": youtube}))
+        autopost.save_state(self.state, self.home)
+
+    def test_slept_through_pause_and_resume_deletes_nothing_before_sync(self):
+        self.job()
+        self.post(A, ig=False)  # held clip, ET day passed, laptop state is stale
+        self.bot_home()
+        order = []
+
+        class Bot:
+            def sync(_, home, payload, http=None):
+                order.append(("sync", (self.data / f"{A}.mp4").exists()))
+                return {"commands": [], "ig_results": [], "paused": False,
+                        "held": [{"video_id": "v" + A}], "reschedule": []}
+        autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data, bot=Bot())
+        self.assertEqual(order, [("sync", True)])  # file was still there when the Worker answered
+        self.assertTrue(self.exists(f"{A}.mp4"))   # and the held mark kept it afterwards
+
+    def test_cleanup_skipped_when_sync_fails(self):
+        self.job()
+        self.post(A)
+        self.bot_home()
+
+        class Down:
+            def sync(self, home, payload, http=None):
+                raise autopost_bot.BotError("down", transient=True)
+        autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data, bot=Down())
+        self.assertTrue(self.exists(f"{A}.mp4"))
+
+    def test_cleanup_runs_after_sync_and_event_goes_next_sync(self):
+        self.job()
+        self.post(A)
+        self.bot_home()
+
+        class Up:
+            def sync(self, home, payload, http=None):
+                return {"commands": [], "ig_results": [], "paused": False, "held": [], "reschedule": []}
+        autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data, bot=Up())
+        self.assertFalse(self.exists(f"{SRC}.mp4"))
+        self.assertIn("info", [e["kind"] for e in autopost.load_state(self.home)["bot_events"]])
+
+    def test_normal_resume_clears_held_marks(self):
+        self.job((A, B))
+        self.post(A, held=True)
+        self.post(B, held=True)
+        autopost.apply_sync_response(self.state, self.config, {"held": [{"video_id": "v" + B}, {}]},
+                                     NOW, None, self.home, self.data, lambda *_: None, [])
+        self.assertNotIn("held", self.state["posts"][A]["youtube"])
+        self.assertTrue(self.state["posts"][B]["youtube"]["held"])
+
+    def test_reschedule_marks_all_items_even_if_network_breaks(self):
+        self.job((A, B))
+        self.post(A, ig=False, yt_at=OLD)
+        self.post(B, ig=False, yt_at=OLD)
+        yt = mock.Mock()
+        yt.set_schedule.side_effect = OSError("net")
+        autopost._apply_reschedule(self.state, self.config,
+                                   [{"video_id": "v" + A}, {"video_id": "v" + B}], NOW, yt, self.home,
+                                   lambda *_: None, [])
+        self.assertTrue(self.state["posts"][B]["youtube"]["held"])
+
+    def test_link_import_id_record_and_running_job_without_source_id_block_deletion(self):
+        self.job((A,), source=SRC, job=J)
+        self.post(A)
+        link = H("link")  # /link cache hit: {"status": "done", "id": <sid>}, no source_id
+        (self.data / f"{link}.state.json").write_text(json.dumps({"status": "done", "id": SRC}))
+        self.clean()
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+        (self.data / f"{link}.state.json").write_text(json.dumps({"status": "running"}))
+        self.clean()
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+
+    def test_error_neighbour_does_not_block_but_running_one_does(self):
+        self.job((A,), source=SRC, job=J)
+        self.post(A)
+        err = self.data / f"{H('err')}.state.json"
+        err.write_text(json.dumps({"status": "error", "source_id": SRC, "id": SRC}))
+        self.clean()
+        self.assertFalse(self.exists(f"{SRC}.mp4"))
+        self.job((A,), source=SRC, job=J)
+        err.write_text(json.dumps({"status": "running", "source_id": SRC}))
+        self.clean()
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+
+    def test_link_import_record_of_own_job_does_not_block_and_is_cleaned(self):
+        L = H("link2")
+        self.job((A,), source=L, job=J)
+        self.state["jobs"][J]["link_job"] = L
+        (self.data / f"{L}.state.json").write_text(json.dumps({"status": "done", "id": L}))
+        (self.data / f"{L}-preview").mkdir()
+        (self.data / f"{L}-preview" / "p.bin").write_bytes(b"p" * 10)
+        self.post(A)
+        self.clean()
+        self.assertFalse(self.exists(f"{L}.mp4"))
+        self.assertFalse(self.exists(f"{L}-preview"))
+        self.assertTrue(self.exists(f"{L}.state.json"))
+
+    def test_link_record_without_link_job_still_blocks(self):  # adopt(): unchanged behaviour
+        L = H("link3")
+        self.job((A,), source=L, job=J)
+        (self.data / f"{L}.state.json").write_text(json.dumps({"status": "done", "id": L}))
+        self.post(A)
+        self.clean()
+        self.assertTrue(self.exists(f"{L}.mp4"))
+
+    def test_add_video_records_link_job(self):
+        neon = FakeNeon(False)
+        job = autopost.add_video("https://youtu.be/x", self.state, self.config, neon,
+                                 info=lambda u: ("T", "C", "vid"))
+        self.assertTrue(self.state["jobs"][job].get("link_job"))
+
+    def test_stale_running_job_does_not_block(self):
+        self.job((A,), source=SRC, job=J)
+        self.post(A)
+        f = self.data / f"{H('crashed')}.state.json"
+        f.write_text(json.dumps({"status": "running"}))
+        self.clean()
+        self.assertTrue(self.exists(f"{SRC}.mp4"))
+        self.job((A,), source=SRC, job=J)
+        old = NOW.timestamp() - 25 * 3600
+        os.utime(f, (old, old))
+        self.clean()
+        self.assertFalse(self.exists(f"{SRC}.mp4"))
+
+    def test_sync_response_failure_skips_cleanup(self):
+        self.job()
+        self.post(A)
+        self.bot_home()
+
+        class Bad:
+            def sync(self, home, payload, http=None):
+                return {"commands": ["not-a-dict"], "paused": False}
+        autopost.run(NOW, FakeYouTube(), FakeInstagram(), self.home, self.data, bot=Bad())
+        self.assertTrue(self.exists(f"{A}.mp4"))
+
+    def test_bot_mode_does_not_queue_instagram_clips(self):
+        self.write_job("j", [self.clip("c1", 0, 40)])
+        self.bot_home(youtube=True)
+        yt = FakeYouTube()
+        autopost.run(NOW, yt, FakeInstagram(), self.home, self.data,
+                     bot=mock.Mock(sync=lambda *a, **k: {}))
+        st = autopost.load_state(self.home)
+        self.assertEqual(len(yt.uploads), 1)
+        self.assertEqual(st["instagram_queue"], [])
 
 
 if __name__ == "__main__":

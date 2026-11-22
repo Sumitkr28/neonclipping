@@ -175,7 +175,7 @@ class Payload(Base):
                                          "clip": "c1", "title": "T"}])
         s = p["snapshot"]
         self.assertEqual(set(s), {"last_run", "paused", "youtube", "instagram", "gemini", "jobs",
-                                  "scheduled", "posts", "campaigns"})
+                                  "scheduled", "posts", "campaigns", "disks"})
         self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until"})
         self.assertEqual(s["youtube"]["backlog_until"], FUTURE)
         self.assertEqual(set(s["gemini"]), {"connected", "waiting"})

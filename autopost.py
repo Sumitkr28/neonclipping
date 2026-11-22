@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     "uploads_per_24h": 6,
     "instagram_prepare_hours": 20,
     "campaigns": [],
+    "auto_clean": True,
 }
 
 
@@ -350,7 +351,8 @@ def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | Non
         keep.add(f"{e['clip']}.mp4")
     for cid, p in state["posts"].items():  # scheduled on YouTube, may still go to Instagram
         yt = p.get("youtube") or {}
-        if yt.get("publish_at") and not p.get("instagram") and et_date(_parse(yt["publish_at"])) >= today:
+        if yt.get("held") or (yt.get("publish_at") and not p.get("instagram")
+                              and et_date(_parse(yt["publish_at"])) >= today):
             keep.add(f"{cid}.mp4")
     eligible, _ = candidates(state, config, data, home)
     for c in eligible:
@@ -373,6 +375,142 @@ def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | Non
         if cid in state["instagram_queue"]:
             keep.add(f"{cid}.mp4")
     return keep
+
+
+CLIP_EXTS = (".mp4", ".json", ".srt", ".ass", ".vtt")
+
+
+def disk_usage() -> dict:
+    out = {}
+    for letter in ("C", "D"):
+        try:
+            u = shutil.disk_usage(f"{letter}:\\")
+        except OSError:  # drive not present
+            continue
+        out[letter] = {"free_gb": round(u.free / 2**30, 1), "total_gb": round(u.total / 2**30, 1)}
+    return out
+
+
+def _disk_text() -> str:
+    return " · ".join(f"{k}: {v['free_gb']:g}/{v['total_gb']:g} GB free" for k, v in disk_usage().items())
+
+
+def _size_text(n: int) -> str:
+    return f"{n / 2**30:.1f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB"
+
+
+def _rm(path: Path) -> int:
+    """Delete a file or folder; return the bytes actually freed (partial if removal fails part-way)."""
+    try:
+        files = [f for f in path.rglob("*") if f.is_file()] if path.is_dir() else [path]
+        sizes = {f: f.stat().st_size for f in files}
+    except OSError:
+        return 0
+    try:
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    except OSError:
+        pass
+    return sum(n for f, n in sizes.items() if not f.exists())
+
+
+def _clip_finished(state: dict, cid: str, today: str) -> bool:
+    """On YouTube, and on Instagram or no longer able to go there (its YouTube ET day is past)."""
+    p = state["posts"].get(cid) or {}
+    yt = p.get("youtube") or {}
+    if not yt.get("video_id") or yt.get("held"):
+        return False
+    if p.get("instagram"):
+        return True
+    when = yt.get("publish_at") or yt.get("uploaded_at")
+    prepared = any(e["clip"] == cid for e in state.get("ig_prepared", {}).values())
+    return bool(when) and et_date(_parse(when)) < today and not prepared
+
+
+HEX_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _job_clip_ids(rec: dict) -> list[str]:
+    return [c["file"] for c in rec.get("clips") or [] if c.get("error") is None and c.get("file")]
+
+
+def _all_finished(state: dict, clips: list[str], today: str) -> bool:
+    return bool(clips) and all(c in state["skipped"] or _clip_finished(state, c, today)
+                               or "failed" in (state["posts"].get(c) or {}) for c in clips)
+
+
+def _source_in_use(state: dict, data: Path, jid: str, sid: str, today: str,
+                   link_job: str = "", now: datetime | None = None) -> bool:
+    """True if any other job (tracked or not) uses this source, unless it is tracked and fully finished."""
+    for f in data.glob("*.state.json"):
+        other = f.name[:-len(".state.json")]
+        if other == jid or (link_job and other == link_job):  # this job's own /link import record
+            continue
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True
+        if rec.get("status") == "error":
+            continue  # terminal: a failed job no longer uses its source
+        if rec.get("status") != "done":
+            if now and f.stat().st_mtime < now.timestamp() - 24 * 3600:
+                continue  # a crashed job leaves "running" on disk forever: stale means dead
+            return True  # running/queued/unknown jobs may use a source that is not on disk yet
+        if sid not in (rec.get("source_id"), rec.get("id"), other):
+            continue
+        if not (other in state["jobs"] and rec.get("status") == "done"
+                and _all_finished(state, _job_clip_ids(rec), today)):
+            return True
+    return False
+
+
+def auto_clean(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
+               now: datetime | None = None) -> tuple[int, list[str]]:
+    """Free disk once clips are posted on both platforms. Never deletes what files_to_keep returns."""
+    if not config.get("auto_clean", True) or state.get("bot_paused") or state.get("youtube_paused"):
+        return 0, []
+    now = now or datetime.now(UTC)
+    today = et_date(now)
+    keep = files_to_keep(state, config, data, home, now)
+    root = data.resolve()
+    freed, done = 0, []
+
+    def remove(stem: str, ext: str = "") -> int:
+        name = stem + ext
+        if not HEX_ID.fullmatch(stem) or name in keep:
+            return 0
+        target = (data / name).resolve()
+        if target.parent != root:  # never outside data/ (autopost, models, ... are not hex ids anyway)
+            return 0
+        return _rm(target)
+
+    for jid, job in state["jobs"].items():
+        path = data / f"{jid}.state.json"
+        if not HEX_ID.fullmatch(jid) or not path.exists():
+            continue
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if rec.get("status") != "done":
+            continue
+        clips = [c for c in _job_clip_ids(rec) if HEX_ID.fullmatch(c)]
+        if len(clips) != len(_job_clip_ids(rec)):
+            continue
+        for cid in clips:
+            if cid not in state["skipped"] and _clip_finished(state, cid, today):
+                freed += sum(remove(cid, ext) for ext in CLIP_EXTS)
+        sid = rec.get("source_id") or ""
+        link = job.get("link_job") or ""
+        link = link if HEX_ID.fullmatch(link) else ""
+        if (_all_finished(state, clips, today) and HEX_ID.fullmatch(sid) and sid not in clips
+                and not _source_in_use(state, data, jid, sid, today, link, now)):
+            n = remove(sid, ".mp4") + remove(jid) + remove(jid, "-preview")
+            if link:  # the /link import's temp folders (its .state.json stays: it is tiny and harmless)
+                n += remove(link) + remove(link, "-preview")
+            freed += n
+            if n:
+                done.append(job.get("title") or jid)
+    return freed, done
 
 
 def _try_create(path: Path, now: float) -> bool:
@@ -505,9 +643,10 @@ def _refuse_known(state: dict, url: str, video_id: str) -> None:
         raise AlreadyAdded(f"This video was already added as job {known}.")
 
 
-def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layout) -> None:
+def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layout,
+                link_job: str = "") -> None:
     title, channel, video_id = info
-    state["jobs"][job] = {"url": url, "title": title, "channel": channel, "video_id": video_id,
+    state["jobs"][job] = {**({"link_job": link_job} if link_job else {}), "url": url, "title": title, "channel": channel, "video_id": video_id,
                           "added": _iso(datetime.now(UTC)),
                           "approved": not config["review"], "layout": layout}
 
@@ -540,7 +679,7 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
         body.update(layout="stack", cam=fc["cam"], game=fc["game"])
     job = neon.make(body)
-    _record_job(job, url, state, config, details, body["layout"])
+    _record_job(job, url, state, config, details, body["layout"], link_job)
     return job
 
 
@@ -758,7 +897,7 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
             _emit(events, "youtube_locked", YOUTUBE_LOCKED_MSG)
             return False
         day = et_date(slot)
-        if (state["instagram_day_count"].get(day, 0) < config["instagram_per_day"]
+        if (not bot_configured(home) and state["instagram_day_count"].get(day, 0) < config["instagram_per_day"]
                 and len(state["instagram_queue"]) < 2 * config["instagram_per_day"]):
             state["instagram_queue"].append(c.id)
             state["instagram_day_count"][day] = state["instagram_day_count"].get(day, 0) + 1
@@ -962,6 +1101,7 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                     "backlog_until": max((s["publish_at"] for s in scheduled), default=None)},
         "instagram": {"connected": ig_ok},
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
+        "disks": disk_usage(),
         "jobs": _snapshot_jobs(state, config, data, now),
         "scheduled": scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
     plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
@@ -1067,6 +1207,10 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
 def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt, home: Path, log,
                       events: list) -> None:
     svc, moved = None, 0
+    ids = {it.get("video_id") for it in items} - {None}
+    for p in state["posts"].values():  # mark all first: a network break must not leave some unmarked
+        if (p.get("youtube") or {}).get("video_id") in ids:
+            p["youtube"]["held"] = True
     for it in items:
         vid = it.get("video_id")
         cid, p = next(((k, v) for k, v in state["posts"].items()
@@ -1075,6 +1219,7 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
             continue
         y = p["youtube"]
         if y.get("publish_at") and _parse(y["publish_at"]) > now and not y.get("unscheduled"):
+            y.pop("held")
             continue  # already re-slotted: the Worker entry just has not been cleared yet
         slots = open_youtube_slots(state, config, now)
         if not slots:
@@ -1092,6 +1237,7 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
             del state["youtube_slots"][k]
         y["publish_at"] = _iso(slots[0])
         y.pop("unscheduled", None)
+        y.pop("held", None)
         state["youtube_slots"][_iso(slots[0])] = cid
         state["youtube_held"] = [h for h in state.get("youtube_held", []) if h.get("video_id") != vid]
         moved += 1
@@ -1126,10 +1272,20 @@ def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt
         state["bot_paused"] = bool(resp["paused"])
     if "held" in resp:
         state["youtube_held"] = list(resp["held"] or [])
+        held = {h.get("video_id") for h in state["youtube_held"] if isinstance(h, dict)}
+        held |= {i.get("video_id") for i in resp.get("reschedule") or [] if isinstance(i, dict)}
+        held.discard(None)
+        for p in state["posts"].values():  # held (or about to be re-slotted) keeps its files; others are free
+            y = p.get("youtube")
+            if y:
+                if y.get("video_id") in held:
+                    y["held"] = True
+                else:
+                    y.pop("held", None)
     _apply_reschedule(state, config, resp.get("reschedule") or [], now, yt, home, log, events)
 
 
-def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> None:
+def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> bool:
     """Never raises: a bot problem must not stop posting. Events and acks stay until a sync works."""
     try:
         state["bot_events"] = (state.get("bot_events", []) + events)[-200:]
@@ -1141,13 +1297,27 @@ def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> None:
         state["bot_events"] = state["bot_events"][len(payload["events"]):]
     except Exception as e:  # BotError never carries the secret
         log(f"Bot sync failed: {e}")
-        return
+        return False
     new_events: list[dict] = []
     try:
         apply_sync_response(state, config, resp, now, yt, home, data, log, new_events)
     except Exception as e:
         log(f"Bot response not fully applied: {e!r}")
+        return False  # state may be stale (paused/held not applied): no cleanup this run
     state["bot_events"] = (state["bot_events"] + new_events)[-200:]
+    return True
+
+
+def _clean_step(state, config, data, home, now, events, log) -> None:
+    try:
+        freed, finished = auto_clean(state, config, data, home, now)
+        if freed:
+            what = f" ({'; '.join(finished)}: done on YouTube + Instagram)" if finished else ""
+            text = f"🧹 Freed {_size_text(freed)}{what}. 💾 {_disk_text()}"
+            log(text)
+            _emit(events, "info", text)
+    except Exception as e:
+        log(f"Auto-clean failed: {e!r}")
 
 
 def _load_all(home: Path) -> tuple[dict, dict]:
@@ -1230,7 +1400,11 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 log(f"Instagram step failed: {e!r}")
         if bot_configured(home):  # last, in its own isolation: posting is already done and saved
             save_state(state, home)
-            _bot_sync(state, config, home, data, now, events, youtube, log, bot)
+            synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot)
+            if synced:  # cleanup only on state the Worker has just corrected (pause/hold/reschedule)
+                _clean_step(state, config, data, home, now, state["bot_events"], log)
+        else:
+            _clean_step(state, config, data, home, now, events, log)
         save_state(state, home)
         return lines
     except DamagedFile:
