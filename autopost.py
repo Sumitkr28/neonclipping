@@ -735,20 +735,29 @@ class Neon:
         raise RuntimeError("NeonClipping did not start within 90 seconds")
 
 
+_INFO: dict[str, dict] = {}
+
+
+def _video_info(url: str) -> dict:
+    """One YouTube lookup per video per add (cached): every extra lookup raises the odds of YouTube's
+    "confirm you're not a bot" block, which then stops all adds for hours."""
+    if url not in _INFO:
+        import ytdl  # NeonClipping's wrapper: cookies and client fallbacks for YouTube's bot check
+        with ytdl.YDL({"quiet": True, "skip_download": True, "noplaylist": True}) as y:
+            _INFO[url] = y.extract_info(url, download=False)
+    return _INFO[url]
+
+
 def source_info(url: str) -> tuple[str, str, str]:
     """(title, channel, video id)."""
-    import ytdl  # NeonClipping's wrapper: cookies and client fallbacks for YouTube's bot check
-    with ytdl.YDL({"quiet": True, "skip_download": True, "noplaylist": True}) as y:
-        i = y.extract_info(url, download=False)
+    i = _video_info(url)
     return i.get("title") or "", i.get("channel") or i.get("uploader") or "", i.get("id") or ""
 
 
 def youtube_words(url: str) -> tuple[list[dict], str, float]:
     """YouTube's word-timed captions in the spoken language: (words, language code, duration); [] when none."""
     import captions_yt
-    import ytdl
-    with ytdl.YDL({"quiet": True, "skip_download": True, "noplaylist": True}) as y:
-        i = y.extract_info(url, download=False)
+    i = _video_info(url)
     try:
         words = captions_yt.from_info(i) or []
     except Exception:  # captions are optional: the local finder works without them
@@ -786,8 +795,8 @@ def spread(start: float, end: float, text: str) -> list[dict]:
 
 def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
                  gem=autopost_gemini) -> tuple[list[dict], list[dict] | None] | None:
-    """Gemini picks the moments from YouTube's captions: (moments best first, English caption words or None,
-    spoken language code).
+    """Gemini picks the moments from YouTube's captions: (moments best first, English caption words inside
+    them, spoken language code).
     None: no captions, or Gemini is down on an English video -> NeonClipping's own finder.
     A non-English video gets English captions translated by Gemini (its voice is untouched); when that fails
     the add fails too, because captions in the original language are never wanted."""
@@ -806,12 +815,15 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
             raise autopost_gemini.GeminiError("Gemini picked no usable moments")
         moments.sort(key=lambda mo: rank.get(mo["start"], len(raw)))
         moments = moments[:m["count"]]
-        if not english:
+        limit = (duration or float("inf")) - 1  # YouTube's duration is rounded: stay clear of the file's real end
+        if english:  # YouTube's own words, only inside the moments (enough for the captions)
+            english_words = [w for w in words if w["start"] < w["end"] <= limit
+                             and any(mo["start"] <= w["start"] < mo["end"] for mo in moments)]
+        else:
             lines = {(n, k): p for n, mo in enumerate(moments) for k, p in enumerate(phrases(words, mo["start"], mo["end"]))}
             en = gem.translate(home, [(f"{n}.{k}", p[2]) for (n, k), p in lines.items()], models, spoken=lang)
             if not lines or sum(1 for n, k in lines if en.get(f"{n}.{k}")) < 0.7 * len(lines):
                 raise autopost_gemini.GeminiError("Gemini translated too few caption lines")
-            limit = (duration or float("inf")) - 1  # YouTube's duration is rounded: stay clear of the file's real end
             english_words = [(n, w) for (n, k), p in lines.items() if en.get(f"{n}.{k}")
                              for w in spread(p[0], p[1], en[f"{n}.{k}"]) if w["start"] < w["end"] <= limit]
             # a moment without English words would be captioned by the local speech model: drop it
@@ -822,7 +834,7 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
                 raise autopost_gemini.GeminiError("no moment got English captions")
         for n, mo in enumerate(moments):
             mo["score"] = max(1, 90 - 3 * n)  # NeonClipping keeps it as the clip's score: best posts first
-        return moments, None if english else english_words, lang.split("-")[0]
+        return moments, english_words, lang.split("-")[0]
     except autopost_gemini.GeminiError as e:
         if english:
             return None
@@ -881,11 +893,12 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
     if picked:
         moments, english, _ = picked
-        body["moments"] = moments
-        if english is not None:  # translated captions: make from the downloaded source, which reads them
+        # make from the downloaded source with its English captions imported: NeonClipping then never looks
+        # the video up on YouTube again (fewer lookups, fewer bot checks)
+        if english:
             neon.import_words(j["id"], english)
-            del body["url"]
-            body.update(id=j["id"], language="en")  # the language the captions were imported under
+        del body["url"]
+        body.update(moments=moments, id=j["id"], language="en")  # the language the captions were imported under
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
     if picked and picked[2]:

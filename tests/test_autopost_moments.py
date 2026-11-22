@@ -34,7 +34,9 @@ class PickMoments(unittest.TestCase):
 
     def test_english_video_keeps_geminis_order_and_youtube_captions(self):
         moments, english, _ = self.pick("en", gem())
-        self.assertIsNone(english)
+        # YouTube's own English words, only those inside the moments (no translation)
+        self.assertTrue(english and all(w["text"].startswith("w") for w in english))
+        self.assertTrue(all(any(m["start"] <= w["start"] < m["end"] for m in moments) for w in english))
         self.assertEqual([(m["title"], m["start"], m["score"]) for m in moments], [("Best", 100.0, 90), ("Second", 10.0, 87)])
 
     def test_hindi_video_gets_translated_words_inside_the_moments(self):
@@ -101,10 +103,10 @@ class AddWithMoments(unittest.TestCase):
         self.assertEqual((neon.body["id"], neon.body["moments"], "url" in neon.body), ("src1", [{"start": 0, "end": 40}], False))
         self.assertEqual(neon.body["language"], "en")
 
-    def test_english_moments_keep_the_url(self):
-        neon = self.add(([{"start": 0, "end": 40}], None, "en"))
+    def test_english_moments_also_use_the_downloaded_source(self):
+        neon = self.add(([{"start": 0, "end": 40}], [], "en"))  # no words to import: nothing imported
         self.assertIsNone(neon.imported)
-        self.assertEqual((neon.body["url"], neon.body["moments"]), ("https://youtu.be/x", [{"start": 0, "end": 40}]))
+        self.assertEqual((neon.body["id"], "url" in neon.body, neon.body["moments"]), ("src1", False, [{"start": 0, "end": 40}]))
 
     def test_no_pick_is_the_old_behaviour(self):
         neon = self.add(None)

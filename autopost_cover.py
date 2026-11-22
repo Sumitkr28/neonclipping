@@ -2,18 +2,20 @@
 
 Candidate moments are the loudest audio peaks (shouts, laughs) plus a few evenly spaced frames;
 each is scored on webcam-face sharpness, gameplay sharpness/colour and loudness, and the winner is
-saved as a 1080x1920 JPEG with only a mild punch-up (nothing drawn on it). Needs only Pillow and
+saved as a 1080x1920 JPEG with a mild punch-up plus a small hook label on the webcam/gameplay seam and a pink "GTA 6" tag. Needs only Pillow and
 ffmpeg/ffprobe on PATH; every failure surfaces as CoverError.
 """
 import array
 import math
+import os
+import re
 import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageStat
 
 W, H = 1080, 1920
 HUD = 120           # game HUD bar at the top of the gameplay
@@ -128,7 +130,98 @@ def _choose(video, work):
         s = r[2] / mg + r[4] + (2.0 * r[3] / mf if cam_y else 1.0 * r[2] / mg)
         return s if r[5] else s - 10
     best = max(rows, key=score)
-    return best[0], best[1]
+    return best[0], best[1], cam_y
+
+
+# ---------------------------------------------------------------- label
+ARTICLES = {"a", "an", "the"}
+MINOR = {"of", "to", "on", "at", "and", "is", "are", "have", "has", "with", "for", "from", "in"}
+FONTS = [r"C:\Windows\Fonts\impact.ttf", r"C:\Windows\Fontsrialbd.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+TAG_Y = 1840  # bottom edge, under the faces (like top GTA 6 Shorts covers)
+PINK = (255, 45, 155)
+
+
+def clean_hook(text):
+    """Post title -> short uppercase hook ('' if nothing is left). Emoji, #tags, 'POV:', 'GTA 6' dropped."""
+    t = re.sub(r"#\w+", " ", text or "")
+    t = re.sub(r"[^\w\s:'\-]", " ", t)  # emoji / symbols
+    t = re.sub(r"^\s*POV\s*:?", " ", t, flags=re.I)
+    t = re.sub(r"\b(?:(?:in|at)\s+)?GTA\s*6\b", " ", t, flags=re.I)
+    words = [w.strip(":") for w in t.upper().split()]
+    words = [w for w in words if w]
+    while words and words[-1] in ("IN", "AT"):
+        words.pop()
+    if len(" ".join(words)) > 24:
+        words = [w for w in words if w.lower() not in ARTICLES] or words
+    if len(" ".join(words)) > 28:
+        words = [w for w in words if w.lower() not in MINOR] or words
+    while len(words) > 1 and len(" ".join(words)) > 28:
+        words.pop()
+    return " ".join(words)
+
+
+def _font(size):
+    for p in FONTS:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _skin_frac(im, box):
+    s = im.crop(box).resize((48, 24)).convert("YCbCr")
+    n = sum(1 for _, cb, cr in s.getdata() if 80 <= cb <= 125 and 135 <= cr <= 170)
+    return n / (48 * 24)
+
+
+def _caption_rows(im):
+    """(top, bottom) of the burned-in white/cyan caption line just above the seam, else None."""
+    band = im.crop((0, 1030, W, 1180)).resize((540, 75))
+    rows = []
+    for y in range(75):
+        n = sum(1 for r, g, b in (band.getpixel((x, y)) for x in range(0, 540, 2))
+                if min(r, g, b) > 235 or (g > 190 and b > 190 and r < 120))
+        if n > 12:
+            rows.append(y)
+    return (1030 + rows[0] * 2, 1030 + rows[-1] * 2) if len(rows) >= 5 else None
+
+
+def _label(im, hook, cam_y):
+    d = ImageDraw.Draw(im)
+    if hook:
+        words = hook.split()
+        f100 = _font(100)
+        one = f100.getlength(hook)
+        size = min(80, 0.65 * W / one * 100)
+        lines = [hook]
+        if size < 46 and len(words) > 1:  # too wide for one small line: 2 balanced lines
+            best = min(range(1, len(words)), key=lambda k: max(f100.getlength(" ".join(words[:k])),
+                                                              f100.getlength(" ".join(words[k:]))))
+            lines = [" ".join(words[:best]), " ".join(words[best:])]
+            size = min(70, 0.65 * W / max(f100.getlength(l) for l in lines) * 100)
+        size = int(size)
+        f, lh, sw = _font(size), int(size * 1.1), max(5, size // 10)
+        bh = lh * len(lines)
+        yc = cam_y if cam_y else 1150
+        cap = _caption_rows(im)
+        if cap:  # keep clear of the clip's own caption: sit on the seam / webcam top
+            yc = max(yc, cap[1] + 26 + bh // 2)
+        else:
+            bw = int(max(f.getlength(l) for l in lines))
+            box = (max(0, (W - bw) // 2), yc - bh // 2, min(W, (W + bw) // 2), yc + bh // 2)
+            if _skin_frac(im, box) > 0.10:  # would cover a face: nudge up into the gameplay
+                yc -= int(bh * 0.7)
+        top = yc - bh // 2
+        for i, l in enumerate(lines):
+            x, y = W / 2, top + i * lh + int(size * 0.88)
+            d.text((x + 3, y + 6), l, font=f, anchor="ms", fill="black", stroke_width=sw, stroke_fill="black")
+            d.text((x, y), l, font=f, anchor="ms", fill="white", stroke_width=sw, stroke_fill="black")
+    f = _font(70)
+    d.text((W / 2 + 3, TAG_Y + 5), "GTA 6", font=f, anchor="mm", fill="black", stroke_width=8, stroke_fill="black")
+    d.text((W / 2, TAG_Y), "GTA 6", font=f, anchor="mm", fill=PINK, stroke_width=8, stroke_fill=(20, 0, 20))
 
 
 def pick_moment(video_path: Path) -> float:
@@ -148,15 +241,16 @@ def pick_moment(video_path: Path) -> float:
 
 
 def make_cover(video_path: Path, text: str, out_path: Path) -> Path:
-    """Write the clip's best frame as a 1080x1920 JPEG to `out_path`; `text` is unused. Raises CoverError only."""
+    """Write the clip's best frame as a 1080x1920 JPEG to `out_path`; `text` becomes the hook label. Raises CoverError only."""
     video_path, out_path = Path(video_path), Path(out_path)
     work = None
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=".cover_", dir=out_path.parent))
-        _, im = _choose(video_path, work)
+        _, im, cam_y = _choose(video_path, work)
         im = ImageEnhance.Contrast(ImageEnhance.Color(im).enhance(1.1)).enhance(1.1)
         im = im.filter(ImageFilter.UnsharpMask(radius=1.5, percent=40, threshold=2))
+        _label(im, clean_hook(text), cam_y)
         for q in (90, 80, 70):
             im.save(out_path, "JPEG", quality=q)
             if out_path.stat().st_size < 1_900_000:

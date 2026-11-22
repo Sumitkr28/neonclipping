@@ -44,6 +44,13 @@ class CoverTests(unittest.TestCase):
         self.assertTrue(3.0 <= t <= 4.0, t)
         self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".cover_")], [])
 
+    def test_clean_hook(self):
+        self.assertEqual(ac.clean_hook("POV: robbing a pawn shop in GTA 6 🔥"), "ROBBING A PAWN SHOP")
+        h = ac.clean_hook("Escaping a 3-star GTA 6 boat chase 😂 #gta6 #Shorts")
+        self.assertEqual(h, "ESCAPING 3-STAR BOAT CHASE")
+        self.assertEqual(ac.clean_hook("GTA 6 airport police have machine guns 😱"), "AIRPORT POLICE MACHINE GUNS")
+        self.assertEqual(ac.clean_hook("🔥 #gta6 GTA 6"), "")
+
     def test_junk_file_raises_cover_error(self):
         junk = self.dir / "junk.mp4"
         junk.write_bytes(b"not a video at all")
