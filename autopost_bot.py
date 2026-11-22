@@ -1,5 +1,6 @@
 """Laptop side of the Telegram cloud bot: bot.json and the POST /sync call."""
 import json
+import ssl
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,8 +27,18 @@ def load(home: Path) -> dict | None:
     return cfg if cfg.get("worker_url") and cfg.get("secret") else None
 
 
+def _tls():
+    # Windows' certificate store can lack the newer roots behind *.workers.dev ("certificate has
+    # expired"); certifi's bundle is current. Fall back to the system store if certifi is missing.
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 def _default_http(req):
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+    with urllib.request.urlopen(req, timeout=TIMEOUT, context=_tls()) as r:
         return r.read()
 
 
@@ -41,7 +52,9 @@ def _request(home: Path, path: str, payload: dict | None = None, http=None) -> d
     req = urllib.request.Request(
         cfg["worker_url"].rstrip("/") + path, method="GET" if payload is None else "POST",
         data=None if payload is None else json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Autopost-Secret": cfg["secret"]})
+        # Cloudflare answers 403 to Python's default "Python-urllib" agent
+        headers={"Content-Type": "application/json", "X-Autopost-Secret": cfg["secret"],
+                 "User-Agent": "autopost/1.0 (NeonClipping)"})
     try:
         raw = (http or _default_http)(req)
     except urllib.error.HTTPError as e:
