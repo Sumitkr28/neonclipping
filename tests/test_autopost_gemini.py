@@ -246,7 +246,7 @@ class RunTests(GeminiBase):
         log = autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data, gemini=down)
         state = autopost.load_state(self.home)
         self.assertEqual([u[0] for u in yt.uploads], ["a"])
-        self.assertEqual(yt.uploads[0][1], "Titled A #Shorts")
+        self.assertEqual(yt.uploads[0][1], "Titled A #gta6 #Shorts")
         self.assertNotIn("b", state["skipped"])
         self.assertIn("j", state["titles_retry_at"])
         self.assertTrue(any("Gemini" in line for line in log))
@@ -262,7 +262,7 @@ class RunTests(GeminiBase):
         yt = FakeYouTube()
         down = fake_gemini(error=AssertionError("run must not call Gemini again"))
         log = autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data, gemini=down)
-        self.assertEqual(yt.uploads[0][1], "GTA 6 Previewed title #Shorts")
+        self.assertEqual(yt.uploads[0][1], "GTA 6 Previewed title #gta6 #Shorts")
         self.assertFalse(any("failed" in line for line in log))
 
     def test_no_key_run_unchanged(self):
@@ -271,7 +271,7 @@ class RunTests(GeminiBase):
         autopost.save_state(self.state, self.home)
         yt = FakeYouTube()
         autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data)
-        self.assertEqual(yt.uploads[0][1], "Huge jump a #Shorts")
+        self.assertEqual(yt.uploads[0][1], "Huge jump a #gta6 #Shorts")
 
     def test_status_shows_gemini_and_waiting_count(self):
         self.write_job("j", [self.clip("a", 0, 40, 70)])

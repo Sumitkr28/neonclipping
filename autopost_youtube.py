@@ -12,8 +12,9 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
-          "https://www.googleapis.com/auth/youtube.readonly"]
+# "youtube" (manage) is needed by videos.update: holding, re-slotting or skipping a scheduled Short.
+# upload + readonly alone could upload but never un-schedule (HTTP 403 insufficient scopes).
+SCOPES = ["https://www.googleapis.com/auth/youtube"]
 RECONNECT_MSG = "Reconnect YouTube: python autopost.py connect-youtube"
 QUOTA_REASONS = {"quotaExceeded", "uploadLimitExceeded"}
 
@@ -106,6 +107,11 @@ def set_schedule(home: Path, video_id: str, publish_at: datetime | None, svc=Non
         status["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
                                .strftime("%Y-%m-%dT%H:%M:%SZ"))
     svc.videos().update(part="status", body={"id": video_id, "status": status}).execute()
+
+
+def delete_video(home: Path, video_id: str, svc=None) -> None:
+    """Only ever called through autopost.delete_own_upload, which refuses any video autopost did not upload."""
+    (svc or service(home)).videos().delete(id=video_id).execute()
 
 
 def read_status(home: Path, video_id: str, svc=None) -> dict:

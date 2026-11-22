@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -171,3 +173,27 @@ class InstagramTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmallCopy(unittest.TestCase):
+    """Meta rejects long 1080x1920 Reels: Instagram gets a 720x1280 copy, deleted after the upload."""
+
+    def video(self, folder, w, h):
+        p = Path(folder) / f"v{h}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size={w}x{h}:rate=60:duration=1",
+                        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1", "-pix_fmt", "yuv420p", str(p)],
+                       check=True)
+        return p
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_only_1080p_gets_a_720p_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            small = ig._small_copy(self.video(d, 1080, 1920))
+            self.assertEqual(small.name, "v1920-ig.mp4")
+            h = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height",
+                                "-of", "csv=p=0", str(small)], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(h, "1280")
+            self.assertIsNone(ig._small_copy(self.video(d, 720, 1280)))
+            junk = Path(d) / "x.mp4"
+            junk.write_bytes(b"x" * 100)
+            self.assertIsNone(ig._small_copy(junk))

@@ -128,6 +128,33 @@ def refresh_if_needed(home: Path, now: datetime, http=None) -> bool:
     return False
 
 
+IG_MAX_HEIGHT = 1280
+
+
+def _small_copy(path: Path) -> Path | None:
+    """A 720x1280 / 30 fps copy next to the clip (D:, never C:), or None to send the file as it is.
+    Meta's upload server answers ProcessingFailedError for 1080x1920 Reels longer than ~30 s (tested:
+    1080p 30 s ok, 45/60 s fail even at 35 MB or 30 fps; 720p 60 s ok), and the container never finishes."""
+    import subprocess
+    try:
+        h = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=height", "-of", "csv=p=0", str(path)],
+                               capture_output=True, text=True, timeout=60).stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None  # not a readable video: send it unchanged and let Meta judge it
+    if h <= IG_MAX_HEIGHT:
+        return None
+    out = path.with_name(path.stem + "-ig.mp4")
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", "scale=-2:1280", "-r", "30",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "4M", "-bufsize", "8M",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+                        "-movflags", "+faststart", str(out)], capture_output=True, text=True, timeout=900)
+    if r.returncode or not out.exists():
+        out.unlink(missing_ok=True)
+        raise InstagramError(f"could not make the 720p Instagram copy: {r.stderr[-200:]}")
+    return out
+
+
 def prepare_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep) -> str:
     """Create the container, upload the video, wait for FINISHED; return the container id
     without publishing (the cloud bot publishes it at its slot)."""
@@ -136,7 +163,12 @@ def prepare_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sle
     base = f"{GRAPH}/{API_VERSION}"
     cid = _call(http, "POST", f"{base}/{uid}/media", tok, form={
         "media_type": "REELS", "upload_type": "resumable", "caption": caption})["id"]
-    body = Path(path).read_bytes()
+    small = _small_copy(Path(path))
+    try:
+        body = (small or Path(path)).read_bytes()
+    finally:
+        if small:
+            small.unlink(missing_ok=True)
     _call(http, "POST", f"{RUPLOAD}/{API_VERSION}/{cid}", tok, data=body,
           headers={"offset": "0", "file_size": str(len(body))})
     for _ in range(POLLS):

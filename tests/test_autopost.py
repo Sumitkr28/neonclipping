@@ -156,6 +156,9 @@ class CaptionFormatTests(Base):
         t = autopost.youtube_title(c)
         self.assertTrue(len(t) <= 100 and t.endswith(" #Shorts"))
         self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #Shorts")
+        self.assertEqual(autopost.youtube_title(self.mk("a"), "GTA 6"), "Huge jump #gta6 #Shorts")
+        t = autopost.youtube_title(c, "GTA 6")
+        self.assertTrue(len(t) <= 100 and t.endswith(" #gta6 #Shorts"))
 
 
 class ScheduleTests(Base):

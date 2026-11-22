@@ -24,8 +24,8 @@ class GeminiError(Exception):
         self.transient = transient
 
 
-def _default_http(req):
-    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
+def _default_http(req, timeout=REQUEST_TIMEOUT):
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
 
@@ -49,6 +49,12 @@ def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
         "- English only.",
         f"- title: MUST contain '{topic}', max 45 chars, punchy hook, at most 1 emoji, true to the clip "
         "(no fake claims), no generic bait.",
+        "- A title is a hook, never a label: name the specific surprising thing in the clip (a number, object, "
+        f"action or reaction) so people must watch. Label (bad): '{topic} Car Sale'. Hook shapes (good): "
+        f"'He sold a stolen car for $11K in {topic} 😂', '{topic} turbulence feels TOO real 😱', "
+        f"'POV: you rob a pawn shop in {topic}'. Never copy these; write about this clip.",
+        "- Vary the style across the clips (question, POV, reaction, bold claim, number): no two titles may "
+        "start the same way.",
         "- hook: line 1 of the description, max 90 chars, one real detail from the clip.",
         "- description: line 2, one line, max 150 chars, a short call to action with a question.",
         "- extra_hashtags: exactly 2, chosen ONLY from this proven list: " + " ".join(f"#{t}" for t in pool),
@@ -67,16 +73,16 @@ def _error_of(raw: bytes):
         return None, None, ""
 
 
-def _ask(http, key, model, prompt) -> dict:
+def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=REQUEST_TIMEOUT):
     """One model's parsed answer, or GeminiError(transient=True) when the next model should be tried."""
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7,
-                                 "responseSchema": RESPONSE_SCHEMA}}
+                                 "responseSchema": schema}}
     req = urllib.request.Request(
         ENDPOINT.format(model=model), data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key})
     try:
-        raw = (http or _default_http)(req)
+        raw = http(req) if http else _default_http(req, timeout)
     except urllib.error.HTTPError as e:
         raw = e.read()
         code, status, msg = _error_of(raw)
@@ -100,32 +106,84 @@ def _ask(http, key, model, prompt) -> dict:
             raise GeminiError(KEY_REJECTED)
         raise GeminiError(f"Gemini error {code}: {msg[:200]}")
     try:
-        clips = json.loads(out["candidates"][0]["content"]["parts"][0]["text"])
-        if isinstance(clips, dict):  # models sometimes answer with a bare list anyway
-            clips = clips["clips"]
-        out = {}
-        for c in clips:
-            tags = c.get("extra_hashtags")
-            out[str(c["id"])] = {"title": str(c["title"]), "hook": str(c["hook"]),
-                                 "description": str(c.get("description") or ""),
-                                 "extra_hashtags": [str(t) for t in tags] if isinstance(tags, list) else []}
-        return out
+        return (parse or _titles)(json.loads(out["candidates"][0]["content"]["parts"][0]["text"]))
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         raise GeminiError(f"{model}: reply was not the expected JSON", transient=True) from None
 
 
-def write_titles(home: Path, video_title: str, clips: list[tuple[str, str]], models: list[str],
-                 http=None, banned=(), topic="GTA 6", pool=()) -> tuple[dict[str, dict], str]:
+def _titles(clips) -> dict:
+    if isinstance(clips, dict):  # models sometimes answer with a bare list anyway
+        clips = clips["clips"]
+    out = {}
+    for c in clips:
+        tags = c.get("extra_hashtags")
+        out[str(c["id"])] = {"title": str(c["title"]), "hook": str(c["hook"]),
+                             "description": str(c.get("description") or ""),
+                             "extra_hashtags": [str(t) for t in tags] if isinstance(tags, list) else []}
+    return out
+
+
+def _run(home: Path, prompt: str, models: list[str], http=None, **ask) -> tuple:
+    """(parsed answer, model): each model in turn until one answers."""
     key = load_key(home)
     if not key:
         raise GeminiError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
-    prompt = _prompt(video_title, clips, banned, topic, pool)
     last = "no models configured"
     for model in models:
         try:
-            return _ask(http, key, model, prompt), model
+            return _ask(http, key, model, prompt, **ask), model
         except GeminiError as e:
             if not e.transient:
                 raise
             last = str(e)
     raise GeminiError(f"All Gemini models failed ({last})", transient=True)
+
+
+def write_titles(home: Path, video_title: str, clips: list[tuple[str, str]], models: list[str],
+                 http=None, banned=(), topic="GTA 6", pool=()) -> tuple[dict[str, dict], str]:
+    return _run(home, _prompt(video_title, clips, banned, topic, pool), models, http)
+
+
+def _list_schema(name: str, fields: tuple[str, ...]) -> dict:
+    item = {"type": "OBJECT", "required": list(fields), "properties": {f: _STR for f in fields}}
+    return {"type": "OBJECT", "required": [name], "properties": {name: {"type": "ARRAY", "items": item}}}
+
+
+MOMENTS_SCHEMA = _list_schema("moments", ("start", "end", "title", "hook"))
+LINES_SCHEMA = _list_schema("lines", ("id", "en"))
+
+
+def pick_moments(home: Path, video_title: str, transcript: str, count: int, min_len: int, max_len: int,
+                 models: list[str], http=None, spoken: str = "") -> list[dict]:
+    """The `count` most attractive moments, best first: [{'start','end','title','hook'}], times 'HH:MM:SS'.
+    `transcript` is lines of '[HH:MM:SS] text'."""
+    prompt = "\n".join([
+        "You are a top short-form video editor (YouTube Shorts, Instagram Reels).",
+        f'Video: "{video_title}"' + (f" (spoken language code: {spoken})" if spoken else "") + ".",
+        "Every transcript line starts with its time [HH:MM:SS].",
+        f"Pick the {count} most attractive moments to post as Shorts for a worldwide English-speaking audience, best first.",
+        "A great moment hooks in the first 2 seconds (a shout, crash, surprise or funny line), makes sense on its own "
+        "and has a clear payoff: a fail, reveal, joke, chase ending or big reaction.",
+        f"Each moment is {min_len} to {max_len} seconds long. Start right on the strong line, no slow setup; "
+        "end just after the payoff.",
+        "Moments must not overlap; spread them across the whole video.",
+        "Skip intros, outros, subscribe or sponsor requests, menus, loading screens and long quiet driving.",
+        "title: short English title, max 45 chars. hook: the first words viewers see on screen, English, max 8 words.",
+        "Use only times that appear in the transcript. Never invent times.",
+        'Reply with JSON only: {"moments":[{"start":"HH:MM:SS","end":"HH:MM:SS","title":"...","hook":"..."}]}',
+        "TRANSCRIPT:", transcript])
+    return _run(home, prompt, models, http, schema=MOMENTS_SCHEMA, timeout=240,
+                parse=lambda a: [dict(m) for m in a["moments"]])[0]
+
+
+def translate(home: Path, lines: list[tuple[str, str]], models: list[str], http=None,
+              spoken: str = "") -> dict[str, str]:
+    """{id: natural English subtitle} for [(id, spoken text)]."""
+    prompt = "\n".join([
+        f"Translate these lines of gaming commentary (language code: {spoken or 'auto'}) into natural, casual "
+        "English subtitles. Keep the energy, jokes, names and game words. Keep each line about as short as the original.",
+        "Translate every line, even a lone exclamation.",
+        'Reply with JSON only: {"lines":[{"id":"...","en":"..."}]}, one entry per id.',
+        *[f"{i}: {t}" for i, t in lines]])
+    return _run(home, prompt, models, http, schema=LINES_SCHEMA, timeout=180,
+                parse=lambda a: {str(x["id"]): str(x["en"]).strip() for x in a["lines"]})[0]

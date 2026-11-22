@@ -203,7 +203,9 @@ def ai_found(moments,yt_words,duration):
   except (KeyError,TypeError,ValueError):continue
   if not(math.isfinite(s) and math.isfinite(e)) or not 0<=s<e or s>=duration or e-s>180:continue
   e=min(e,duration);w=captions_yt.window(yt_words,s,e) if yt_words else None
-  out.append({'start':s,'end':e,'score':50,'rank':.5,'title':str(m.get('title') or '')[:90],'hook':str(m.get('hook') or '')[:90],'words':w or None,'features':{'llm':.85},'reason':'Picked from your AI answer','language':None})
+  sc=m.get('score');ranked=isinstance(sc,(int,float)) and not isinstance(sc,bool) and 0<=sc<=99   # an AI picker's own rank: kept as is
+  sc=sc if ranked else 50
+  out.append({'start':s,'end':e,'score':sc,'rank':sc/100,'ranked':ranked,'title':str(m.get('title') or '')[:90],'hook':str(m.get('hook') or '')[:90],'words':w or None,'features':{'llm':.85},'reason':'Picked from your AI answer','language':None})
  if not out:raise RuntimeError('None of the pasted moments fit inside this video.')
  return out,'AI answer'
 
@@ -302,7 +304,7 @@ def make(b:dict):
        old=c['features'].get('llm');c['features']['llm']=judged['score']/10 if old is None else .7*old+.3*judged['score']/10
        if focus_brief:c['focus_match']=judged['focus_match']
       except Exception as error:c['visual_error']=str(error)[-160:]
-     c['rank']=curation.focus_rank(learn.score(c['features'],W),c.get('focus_match'));c['score']=round(c['rank']*100)
+     if not c.get('ranked'):c['rank']=curation.focus_rank(learn.score(c['features'],W),c.get('focus_match'));c['score']=round(c['rank']*100)
      cues=[n for n,k,t in (('shouting','shout',.6),('loud jump','loud',.6),('exclamations','words',.5),('fast motion','motion',.7),('explosion/flash','flash',.5),('police-light flicker','strobe',.5)) if (c['features'].get(k) or 0)>=t]
      c['reason']=(('Cues: '+', '.join(cues)) if cues else 'Steady energy')+(f" · AI {c['llm']:g}/10" if c.get('llm') else '')
      if c.get('visual_review'):c['reason']+=' · 3 visual frames reviewed'

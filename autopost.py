@@ -271,8 +271,10 @@ def _plain(s: str) -> str:
     return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
 
 
-def youtube_title(c: Clip) -> str:
-    tag = " #Shorts"
+def youtube_title(c: Clip, topic: str = "") -> str:
+    """'<title> #gta6 #Shorts': the topic's hashtag too (user's choice), within YouTube's 100 chars."""
+    t = clean_tag(topic.replace(" ", ""))
+    tag = (f" #{t}" if t else "") + " #Shorts"
     return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
 
 
@@ -684,6 +686,10 @@ class Neon:
     def make(self, body: dict) -> str:
         return self._req("POST", "/make", body)["job"]
 
+    def import_words(self, source_id: str, words: list[dict]) -> None:
+        """English captions for a downloaded source: /make reads them when given that source's id."""
+        self._req("POST", "/transcripts/import", {"id": source_id, "language": "en", "words": words}, timeout=120)
+
     def ensure_running(self) -> None:
         def up() -> bool:
             try:
@@ -713,6 +719,91 @@ def source_info(url: str) -> tuple[str, str, str]:
     return i.get("title") or "", i.get("channel") or i.get("uploader") or "", i.get("id") or ""
 
 
+def youtube_words(url: str) -> tuple[list[dict], str, float]:
+    """YouTube's word-timed captions in the spoken language: (words, language code, duration); [] when none."""
+    import captions_yt
+    import ytdl
+    with ytdl.YDL({"quiet": True, "skip_download": True, "noplaylist": True}) as y:
+        i = y.extract_info(url, download=False)
+    try:
+        words = captions_yt.from_info(i) or []
+    except Exception:  # captions are optional: the local finder works without them
+        words = []
+    lang = str(i.get("language") or "")
+    if not lang:  # undeclared: the language of the track from_info picked (its fallback order)
+        origs = [k[:-5] for k in (i.get("automatic_captions") or {}) if k.endswith("-orig")]
+        lang = origs[0] if len(origs) == 1 else "en" if "en" in origs else origs[0] if origs else ""
+    return words, lang, float(i.get("duration") or 0)
+
+
+def phrases(words: list[dict], a: float, b: float, gap=0.6, most=7, span=3.0) -> list[tuple[float, float, str]]:
+    """The words spoken in [a, b) as short caption phrases: [(start, end, text)]."""
+    groups, cur = [], []
+    for w in words:
+        if not a <= w["start"] < b:
+            continue
+        if cur and (w["start"] - cur[-1]["end"] > gap or len(cur) >= most or w["start"] - cur[0]["start"] >= span):
+            groups.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        groups.append(cur)
+    return [(g[0]["start"], min(b, max(g[-1]["end"], g[0]["start"] + 0.3)), " ".join(w["text"] for w in g))
+            for g in groups]
+
+
+def spread(start: float, end: float, text: str) -> list[dict]:
+    """One translated phrase as words timed evenly across the phrase."""
+    ws = text.split()
+    step = (end - start) / max(1, len(ws))
+    return [{"start": round(start + k * step, 3), "end": round(start + (k + 1) * step, 3), "text": w}
+            for k, w in enumerate(ws)]
+
+
+def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
+                 gem=autopost_gemini) -> tuple[list[dict], list[dict] | None] | None:
+    """Gemini picks the moments from YouTube's captions: (moments best first, English caption words or None).
+    None: no captions, or Gemini is down on an English video -> NeonClipping's own finder.
+    A non-English video gets English captions translated by Gemini (its voice is untouched); when that fails
+    the add fails too, because captions in the original language are never wanted."""
+    import aiparts
+    words, lang, duration = words_of(url)
+    if not words:
+        return None
+    english = lang.split("-")[0] in ("en", "")
+    m, models = config["make"], config["gemini_models"]
+    try:
+        transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in aiparts.transcript_lines(words))
+        raw = gem.pick_moments(home, title, transcript, m["count"], m["min_len"], m["max_len"], models, spoken=lang)
+        rank = {aiparts.parse_time(r.get("start")): n for n, r in enumerate(raw)}
+        moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=15, max_len=m["max_len"] + 15)
+        if not moments:
+            raise autopost_gemini.GeminiError("Gemini picked no usable moments")
+        moments.sort(key=lambda mo: rank.get(mo["start"], len(raw)))
+        moments = moments[:m["count"]]
+        if not english:
+            lines = {(n, k): p for n, mo in enumerate(moments) for k, p in enumerate(phrases(words, mo["start"], mo["end"]))}
+            en = gem.translate(home, [(f"{n}.{k}", p[2]) for (n, k), p in lines.items()], models, spoken=lang)
+            if not lines or sum(1 for n, k in lines if en.get(f"{n}.{k}")) < 0.7 * len(lines):
+                raise autopost_gemini.GeminiError("Gemini translated too few caption lines")
+            limit = (duration or float("inf")) - 1  # YouTube's duration is rounded: stay clear of the file's real end
+            english_words = [(n, w) for (n, k), p in lines.items() if en.get(f"{n}.{k}")
+                             for w in spread(p[0], p[1], en[f"{n}.{k}"]) if w["start"] < w["end"] <= limit]
+            # a moment without English words would be captioned by the local speech model: drop it
+            has = {n for n, _ in english_words}
+            moments = [mo for n, mo in enumerate(moments) if n in has]
+            english_words = [w for _, w in english_words]
+            if not moments:
+                raise autopost_gemini.GeminiError("no moment got English captions")
+        for n, mo in enumerate(moments):
+            mo["score"] = max(1, 90 - 3 * n)  # NeonClipping keeps it as the clip's score: best posts first
+        return moments, None if english else english_words
+    except autopost_gemini.GeminiError as e:
+        if english:
+            return None
+        raise RuntimeError(f"Could not make English captions for this '{lang}' video ({e}). Try again later.") from None
+
+
 class AlreadyAdded(RuntimeError):
     pass
 
@@ -732,11 +823,15 @@ def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layo
 
 
 def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, say=None,
-              known: dict | None = None) -> str:
-    """`known` is the real state, so a repeat video is refused even though `state` is a scratch."""
+              known: dict | None = None, pick=None) -> str:
+    """`known` is the real state, so a repeat video is refused even though `state` is a scratch.
+    `pick(url, title, config)`: pick_moments, or None for NeonClipping's own moment finder."""
     neon = neon or Neon(config)
     details = info(url)  # first: if this fails, no NeonClipping job is left untracked
     _refuse_known(known if known is not None else state, url, details[2])
+    if pick and say:
+        say("Gemini is choosing the best moments...")
+    picked = pick(url, details[0], config) if pick else None  # before the download: a failure leaves nothing behind
     neon.ensure_running()
     if say:
         say("Downloading the video... this can take several minutes.")
@@ -759,6 +854,13 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         fc = {}
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
         body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
+    if picked:
+        moments, english = picked
+        body["moments"] = moments
+        if english is not None:  # translated captions: make from the downloaded source, which reads them
+            neon.import_words(j["id"], english)
+            del body["url"]
+            body.update(id=j["id"], language="en")  # the language the captions were imported under
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
     return job
@@ -959,7 +1061,7 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
     lines = []
     for c in (c for c in clips if c.job == job):
         slot = plan.get(c.id)
-        lines += [f"[{c.viral:g}] {youtube_title(c)}",
+        lines += [f"[{c.viral:g}] {youtube_title(c, config["topic"])}",
                   "    " + youtube_description(c, channel, config, camp).replace(chr(10), chr(10) + "    ")]
         if slot is None:
             lines.append("    YouTube: waiting for a free slot")
@@ -1041,7 +1143,7 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
             continue
         channel, camp = state["jobs"][c.job].get("channel", ""), state["jobs"][c.job].get("campaign", "")
         try:
-            vid = yt.upload(home, path, youtube_title(c), youtube_description(c, channel, config, camp),
+            vid = yt.upload(home, path, youtube_title(c, config["topic"]), youtube_description(c, channel, config, camp),
                             slot, hashtags(c, channel, config, False, camp), svc=svc)
         except yt.QuotaExceeded:
             log("YouTube quota exceeded: will retry on a later run")
@@ -1468,6 +1570,27 @@ def _apply_ig_result(state: dict, config: dict, r: dict, data: Path, log) -> Non
 def _known_clip(state: dict, clip: str, data: Path) -> bool:
     return clip in state["posts"] or any(c.id == clip for jid, j in state["jobs"].items()
                                          for c in job_clips(jid, data, source_key(j)))
+
+
+def delete_own_upload(state: dict, clip: str, home: Path, yt=autopost_youtube) -> str:
+    """Delete a YouTube video that autopost uploaded and then withdrew (wrong render, never public).
+    User's rule: only videos uploaded by this tool; the channel's earlier videos are never touched,
+    so the video id comes from autopost's own withdrawn record, never from the caller."""
+    p = state.get("withdrawn", {}).get(clip)
+    y = (p or {}).get("youtube") or {}
+    if not y.get("video_id"):
+        raise PermissionError(f"{clip} is not a withdrawn autopost upload: refusing to delete anything")
+    if y.get("deleted"):
+        return f"{y['video_id']} was already deleted"
+    try:
+        yt.delete_video(home, y["video_id"])
+        msg = f"Deleted our own withdrawn upload {y['video_id']}"
+    except Exception as e:
+        if getattr(getattr(e, "resp", None), "status", None) != 404:
+            raise
+        msg = f"{y['video_id']} was already gone from YouTube"
+    y["deleted"] = _iso(datetime.now(UTC))
+    return msg
 
 
 def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log, fb=None,
@@ -1913,7 +2036,8 @@ def _cmd_add(url: str, campaign: str = "", home: Path | None = None) -> None:
     try:
         scratch = {"jobs": {}}
         config, known = load_config(home), load_state(home)
-        job = add_video(url, scratch, config, say=print, known=known)
+        job = add_video(url, scratch, config, say=print, known=known,
+                        pick=lambda u, t, c: pick_moments(u, t, c, home))
         if campaign:
             scratch["jobs"][job]["campaign"] = campaign
 
