@@ -212,3 +212,11 @@ test("test_views_snapshot_marks_insights_permission_denied", async () => {
   assert.deepEqual(await get(e, "views:2026-11-22"), { a: { youtube: null, instagram: null, facebook: null, ig_denied: true } });
   assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /reconnecting with insights permission/);
 });
+
+test("test_summary_shows_pc_storage_from_the_last_sync", async () => {
+  const e = mkEnv();
+  await put(e, "snapshot", { disks: { C: { free_gb: 34.9, total_gb: 232 }, D: { free_gb: 565, total_gb: 931 } } });
+  globalThis.fetch = fakeFetch();
+  const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
+  assert.match(sent.at(-1), /PC storage \(laptop's last check\): C: 34\.9\/232 GB free · D: 565\/931 GB free/);
+});

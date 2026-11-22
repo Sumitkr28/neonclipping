@@ -25,5 +25,46 @@ class DeleteOwnUpload(unittest.TestCase):
         self.assertIn("deleted", self.state["withdrawn"]["wrong"]["youtube"])
 
 
+
+class FollowsReedits(unittest.TestCase):
+    """NeonClipping's "Edit clip" saves the new render in a separate job: post the newest render."""
+
+    def test_job_clips_follow_edits_to_the_newest_existing_file(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "J.state.json").write_text(json.dumps({"status": "done", "clips": [
+                {"file": "A", "start": 1, "end": 40, "title": "t", "hook": "h"}, {"file": "X", "start": 50, "end": 90}]}))
+            (d / "R1.state.json").write_text(json.dumps({"kind": "reedit", "status": "done", "clips": [
+                {"file": "B", "previous": "A"}, {"file": "Y", "previous": "X"}]}))  # Y.mp4 never written
+            (d / "R2.state.json").write_text(json.dumps({"kind": "reedit", "status": "done", "clips": [
+                {"file": "C", "previous": "B"}]}))
+            (d / "OTHER.state.json").write_text(json.dumps({"status": "done", "clips": [{"file": "Z", "previous": "X"}]}))
+            for f in ("A", "B", "C", "X", "Z"):
+                (d / f"{f}.mp4").write_bytes(b"x")
+            clips = autopost.job_clips("J", d)
+            self.assertEqual([c.id for c in clips], ["C", "X"])  # A -> B -> C; X's edit is missing / not a reedit job
+            self.assertEqual((clips[0].start, clips[0].end), (1, 40))  # the moment stays the original's
+            self.assertEqual(clips[0].was, ("A", "B"))  # oldest first
+
+    def test_an_edited_clip_inherits_its_older_renders_skip_and_post(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            clip = {"start": 1, "end": 40, "title": "Big jump", "hook": "Wait for it", "axes": {"ai": 1}, "viral": 50}
+            (d / "J.state.json").write_text(json.dumps({"status": "done", "clips": [
+                {"file": "A", **clip}, {"file": "P", **clip, "start": 50, "end": 90}, {"file": "N", **clip, "start": 100, "end": 140}]}))
+            (d / "R.state.json").write_text(json.dumps({"kind": "reedit", "status": "done", "clips": [
+                {"file": "A2", "previous": "A"}, {"file": "P2", "previous": "P"}]}))
+            for f in ("A", "A2", "P", "P2", "N"):
+                (d / f"{f}.mp4").write_bytes(b"x")
+            state = {"jobs": {"J": {"approved": True, "url": "u"}}, "skipped": {"A": "reserve"},
+                     "posts": {"P": {"job": "J", "start": 50, "end": 90}}, "titles": {}}
+            eligible, _ = autopost.candidates(state, {"min_score": 0, "topic": ""}, d)
+            self.assertEqual([c.id for c in eligible], ["N"])  # A2 inherits the reserve skip, P2 the post
+
+
 if __name__ == "__main__":
     unittest.main()

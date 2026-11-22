@@ -161,6 +161,7 @@ class Clip:
     description: str = ""  # line 2 of the post text (older stored titles have none)
     tags: tuple = ()  # the 2 extra hashtags picked from the pool
     lang: str = ""  # spoken language of the source video ("hi"), when known: picks language-only slots
+    was: tuple = ()  # older renders this clip replaced via "Edit clip" (oldest first)
 
     @property
     def source(self) -> str:
@@ -184,21 +185,44 @@ def find_source(state: dict, url: str, video_id: str = "") -> str | None:
     return None
 
 
-def job_clips(job_id: str, data: Path = DATA, src: str = "") -> list[Clip]:
+def reedits(data: Path = DATA) -> dict[str, str]:
+    """clip file -> the file that replaced it. NeonClipping's "Edit clip" saves the new render in a separate
+    job (kind "reedit") whose clips name the file they replace in `previous`; the original job keeps listing
+    the old file, so without this the old render would be posted (it happened on 2026-11-23)."""
+    out = {}
+    for f in data.glob("*.state.json"):
+        try:
+            s = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(s, dict) or s.get("kind") != "reedit" or s.get("status") != "done":
+            continue
+        for c in s.get("clips") or []:
+            if isinstance(c, dict) and c.get("previous") and c.get("file") and (data / f"{c['file']}.mp4").exists():
+                out[str(c["previous"])] = str(c["file"])
+    return out
+
+
+def job_clips(job_id: str, data: Path = DATA, src: str = "", newer: dict | None = None) -> list[Clip]:
     path = data / f"{job_id}.state.json"
     if not path.exists():
         return []
     job = json.loads(path.read_text(encoding="utf-8"))
     if job.get("status") != "done":
         return []
+    newer = reedits(data) if newer is None else newer
     out = []
     for c in job.get("clips") or []:
         if c.get("error") is not None or not c.get("file"):
             continue
+        fid, seen = c["file"], []
+        while fid in newer and fid not in seen:  # follow edits of edits to the newest render
+            seen.append(fid)
+            fid = newer[fid]
         out.append(Clip(
-            id=c["file"], job=job_id, title=c.get("title") or "", hook=c.get("hook") or "",
+            id=fid, job=job_id, title=c.get("title") or "", hook=c.get("hook") or "",
             viral=c.get("viral") or 0, start=c.get("start") or 0, end=c.get("end") or 0,
-            ai=(c.get("axes") or {}).get("ai") is not None, src=src))
+            ai=(c.get("axes") or {}).get("ai") is not None, src=src, was=tuple(seen)))
     return out
 
 
@@ -234,13 +258,14 @@ def candidates(state: dict, config: dict, data: Path = DATA,
         if not job.get("approved"):
             continue
         for c in job_clips(job_id, data, source_key(job)):
-            if c.id in state["posts"] or c.id in state["skipped"]:
+            # an edited clip inherits its older render's record: posted, skipped (reserve, /skip) or titled
+            if any(x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was)):
                 continue
             c = dataclasses.replace(c, lang=job.get("lang", ""))
             if any(overlaps(c, p) for p in posted):
                 continue
             if gem and c.ai:
-                t = titles.get(c.id)
+                t = next((titles[x] for x in (c.id, *reversed(c.was)) if x in titles), None)
                 if t is None:
                     continue  # Gemini has not written it yet: wait, do not skip
                 if "invalid" in t:

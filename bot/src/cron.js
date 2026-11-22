@@ -229,8 +229,10 @@ async function summary(env, now, notify) {
   attention.push(...problems(snap));
   const ls = await getJSON(env, KEYS.last_sync, null);
   const seen = ls ? `${istTime(new Date(ls))} IST (${Math.round((now - new Date(ls)) / HOUR)}h ago)` : "never";
+  // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
+  const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
   await notify(`🌙 Daily summary
-Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (YouTube ${yv}, Instagram ${iv}, Facebook ${fv})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
+Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (YouTube ${yv}, Instagram ${iv}, Facebook ${fv})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 
