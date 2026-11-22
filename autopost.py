@@ -75,6 +75,7 @@ DEFAULT_CONFIG = {
     "gemini_models": autopost_gemini.MODELS_DEFAULT,
     "gemini_enabled": True,
     "youtube_window_hours": 48,
+    "youtube_lang_slots_ist": {},  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
     "uploads_per_24h": 6,
     "instagram_prepare_hours": 20,
     "campaigns": [],
@@ -158,6 +159,7 @@ class Clip:
     src: str = ""  # source video key; empty means "same as the job"
     description: str = ""  # line 2 of the post text (older stored titles have none)
     tags: tuple = ()  # the 2 extra hashtags picked from the pool
+    lang: str = ""  # spoken language of the source video ("hi"), when known: picks language-only slots
 
     @property
     def source(self) -> str:
@@ -233,6 +235,7 @@ def candidates(state: dict, config: dict, data: Path = DATA,
         for c in job_clips(job_id, data, source_key(job)):
             if c.id in state["posts"] or c.id in state["skipped"]:
                 continue
+            c = dataclasses.replace(c, lang=job.get("lang", ""))
             if any(overlaps(c, p) for p in posted):
                 continue
             if gem and c.ai:
@@ -365,10 +368,22 @@ def bot_configured(home: Path) -> bool:
         return False
 
 
+def _lang_slots(now: datetime, config: dict) -> dict[datetime, list[str]]:
+    """Extra YouTube slots set in India time and kept for clips spoken in those languages
+    (user's choice: {"19:00": ["hi"]} = one Hindi Short at 7 PM India). India has no DST, so it never drifts."""
+    today, out = now.astimezone(IST).date(), {}
+    for t, langs in (config.get("youtube_lang_slots_ist") or {}).items():
+        h, m = (int(x) for x in t.split(":"))
+        for d in (-1, 0, 1, 2):
+            day = today + timedelta(days=d)
+            out[datetime(day.year, day.month, day.day, h, m, tzinfo=IST).astimezone(UTC)] = list(langs)
+    return out
+
+
 def open_youtube_slots(state: dict, config: dict, now: datetime) -> list[datetime]:
     lo, hi = now + timedelta(minutes=20), now + timedelta(hours=config["youtube_window_hours"])
-    return [s for s in _slots_around(now, config["youtube_slots_et"])
-            if lo < s <= hi and _iso(s) not in state["youtube_slots"]]
+    every = set(_slots_around(now, config["youtube_slots_et"])) | set(_lang_slots(now, config))
+    return [s for s in sorted(every) if lo < s <= hi and _iso(s) not in state["youtube_slots"]]
 
 
 def uploads_last_24h(state: dict, now: datetime) -> int:
@@ -392,7 +407,14 @@ def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) ->
     room = max(0, config["uploads_per_24h"] - uploads_last_24h(state, now))
     # the earliest open slots stay free for held Shorts (re-slotted after the sync), or they starve forever
     slots = open_youtube_slots(state, config, now)[awaiting_reslot(state, now):]
-    return list(zip(slots, clips))[:room]
+    only = _lang_slots(now, config)
+    left, plan = list(clips), []
+    for s in sorted(slots, key=lambda s: s not in only):  # language slots choose first, from the best clips
+        c = next((c for c in left if s not in only or c.lang in only[s]), None)
+        if c:  # a language slot with no clip in that language stays empty
+            left.remove(c)
+            plan.append((s, c))
+    return sorted(plan, key=lambda p: p[0])[:room]
 
 
 def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | None:
@@ -762,7 +784,8 @@ def spread(start: float, end: float, text: str) -> list[dict]:
 
 def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
                  gem=autopost_gemini) -> tuple[list[dict], list[dict] | None] | None:
-    """Gemini picks the moments from YouTube's captions: (moments best first, English caption words or None).
+    """Gemini picks the moments from YouTube's captions: (moments best first, English caption words or None,
+    spoken language code).
     None: no captions, or Gemini is down on an English video -> NeonClipping's own finder.
     A non-English video gets English captions translated by Gemini (its voice is untouched); when that fails
     the add fails too, because captions in the original language are never wanted."""
@@ -797,7 +820,7 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
                 raise autopost_gemini.GeminiError("no moment got English captions")
         for n, mo in enumerate(moments):
             mo["score"] = max(1, 90 - 3 * n)  # NeonClipping keeps it as the clip's score: best posts first
-        return moments, None if english else english_words
+        return moments, None if english else english_words, lang.split("-")[0]
     except autopost_gemini.GeminiError as e:
         if english:
             return None
@@ -855,7 +878,7 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
         body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
     if picked:
-        moments, english = picked
+        moments, english, _ = picked
         body["moments"] = moments
         if english is not None:  # translated captions: make from the downloaded source, which reads them
             neon.import_words(j["id"], english)
@@ -863,6 +886,8 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
             body.update(id=j["id"], language="en")  # the language the captions were imported under
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
+    if picked and picked[2]:
+        state["jobs"][job]["lang"] = picked[2]  # language-only YouTube slots (7 PM India for Hindi)
     return job
 
 
