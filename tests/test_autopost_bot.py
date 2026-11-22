@@ -175,7 +175,7 @@ class Payload(Base):
                                          "clip": "c1", "title": "T"}])
         s = p["snapshot"]
         self.assertEqual(set(s), {"last_run", "paused", "youtube", "instagram", "gemini", "jobs",
-                                  "scheduled", "posts", "campaigns", "disks"})
+                                  "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks"})
         self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until"})
         self.assertEqual(s["youtube"]["backlog_until"], FUTURE)
         self.assertEqual(set(s["gemini"]), {"connected", "waiting"})
@@ -185,7 +185,8 @@ class Payload(Base):
         c2 = next(x for x in s["posts"] if x["clip"] == "c2")
         self.assertEqual(c2, {"clip": "c2", "job": "j", "title": "T", "viral": 70, "campaign": "Bobby VanRiper",
                               "youtube_id": "v2", "youtube_at": PAST, "instagram_id": "m",
-                              "instagram_link": "https://ig/p", "instagram_at": "2026-11-21T13:00:00Z"})
+                              "instagram_link": "https://ig/p", "instagram_at": "2026-11-21T13:00:00Z",
+                              "facebook_id": "", "facebook_at": ""})
         job = s["jobs"][0]
         self.assertEqual(set(job), {"job", "title", "channel", "approved", "campaign", "clips"})
         self.assertEqual(job["campaign"], "Bobby VanRiper")

@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import httplib2
 
 import autopost_bot
+import autopost_facebook
 import autopost_gemini
 import autopost_instagram
 import autopost_youtube
@@ -343,6 +344,19 @@ def due_instagram_slot(state: dict, config: dict, now: datetime) -> datetime | N
     return slot
 
 
+def _fb_holds(state: dict, cid: str, now: datetime) -> bool:
+    """A Facebook Reel scheduled in the future, or one deleted by /pause and waiting to be re-uploaded:
+    pause may need the file again. After that Facebook does not block deletion."""
+    if cid in state["skipped"]:
+        return False
+    p = state["posts"].get(cid) or {}
+    fb = p.get("facebook")
+    if fb and fb.get("phase", "scheduled") == "scheduled":
+        return _parse(fb["publish_at"]) > now
+    pending = bool(fb) or bool(p.get("fb_dropped"))  # half-finished upload, or deleted by /pause
+    return pending and state.get("attempts", {}).get(cid, {}).get("facebook", 0) < MAX_ATTEMPTS
+
+
 def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | None = None,
                   now: datetime | None = None) -> set[str]:
     keep: set[str] = set()
@@ -353,6 +367,8 @@ def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | Non
         yt = p.get("youtube") or {}
         if yt.get("held") or (yt.get("publish_at") and not p.get("instagram")
                               and et_date(_parse(yt["publish_at"])) >= today):
+            keep.add(f"{cid}.mp4")
+        if _fb_holds(state, cid, now or datetime.now(UTC)):
             keep.add(f"{cid}.mp4")
     eligible, _ = candidates(state, config, data, home)
     for c in eligible:
@@ -413,9 +429,12 @@ def _rm(path: Path) -> int:
     return sum(n for f, n in sizes.items() if not f.exists())
 
 
-def _clip_finished(state: dict, cid: str, today: str) -> bool:
-    """On YouTube, and on Instagram or no longer able to go there (its YouTube ET day is past)."""
+def _clip_finished(state: dict, cid: str, today: str, now: datetime | None = None) -> bool:
+    """On YouTube, and on Instagram or no longer able to go there (its YouTube ET day is past),
+    and not waiting on a Facebook Reel."""
     p = state["posts"].get(cid) or {}
+    if _fb_holds(state, cid, now or datetime.now(UTC)):
+        return False
     yt = p.get("youtube") or {}
     if not yt.get("video_id") or yt.get("held"):
         return False
@@ -433,8 +452,8 @@ def _job_clip_ids(rec: dict) -> list[str]:
     return [c["file"] for c in rec.get("clips") or [] if c.get("error") is None and c.get("file")]
 
 
-def _all_finished(state: dict, clips: list[str], today: str) -> bool:
-    return bool(clips) and all(c in state["skipped"] or _clip_finished(state, c, today)
+def _all_finished(state: dict, clips: list[str], today: str, now: datetime | None = None) -> bool:
+    return bool(clips) and all(c in state["skipped"] or _clip_finished(state, c, today, now)
                                or "failed" in (state["posts"].get(c) or {}) for c in clips)
 
 
@@ -458,7 +477,7 @@ def _source_in_use(state: dict, data: Path, jid: str, sid: str, today: str,
         if sid not in (rec.get("source_id"), rec.get("id"), other):
             continue
         if not (other in state["jobs"] and rec.get("status") == "done"
-                and _all_finished(state, _job_clip_ids(rec), today)):
+                and _all_finished(state, _job_clip_ids(rec), today, now)):
             return True
     return False
 
@@ -497,12 +516,12 @@ def auto_clean(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
         if len(clips) != len(_job_clip_ids(rec)):
             continue
         for cid in clips:
-            if cid not in state["skipped"] and _clip_finished(state, cid, today):
+            if cid not in state["skipped"] and _clip_finished(state, cid, today, now):
                 freed += sum(remove(cid, ext) for ext in CLIP_EXTS)
         sid = rec.get("source_id") or ""
         link = job.get("link_job") or ""
         link = link if HEX_ID.fullmatch(link) else ""
-        if (_all_finished(state, clips, today) and HEX_ID.fullmatch(sid) and sid not in clips
+        if (_all_finished(state, clips, today, now) and HEX_ID.fullmatch(sid) and sid not in clips
                 and not _source_in_use(state, data, jid, sid, today, link, now)):
             n = remove(sid, ".mp4") + remove(jid) + remove(jid, "-preview")
             if link:  # the /link import's temp folders (its .state.json stays: it is tiny and harmless)
@@ -817,6 +836,8 @@ def _post_record(c: Clip) -> dict:
 
 def is_network_error(e: BaseException) -> bool:
     """A failure that says nothing about the clip: retry on a later run, count no attempt."""
+    if isinstance(e, (FileNotFoundError, PermissionError)):  # a local problem: count the attempt
+        return False
     if isinstance(e, (OSError, httplib2.HttpLib2Error, urllib.error.URLError)):
         return True
     if getattr(e, "transient", False):  # InstagramError: network error or HTTP 5xx
@@ -955,6 +976,101 @@ def _fail(state: dict, cid: str, post: dict, why: str) -> None:
         state["skipped"][cid] = f"failed: {why}"
 
 
+def _post_clip(cid: str, post: dict) -> Clip:
+    return Clip(cid, post["job"], post["title"], post["hook"], post["viral"], post["start"], post["end"], True)
+
+
+FB_PERMS = ("pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, "
+            "instagram_content_publish, instagram_manage_insights, business_management")
+FB_AUTH_CODES = {190, 200, 10}
+
+
+def _fb_notice(state: dict, key: str, text: str, log, events) -> None:
+    """Log every time, tell Telegram once per distinct problem (cleared by the next success)."""
+    log(text)
+    state["fb_status"] = text
+    if state.get("fb_notice") != key:
+        state["fb_notice"] = key
+        _emit(events, "failed", text)
+
+
+def _fb_done(p: dict) -> bool:
+    f = p.get("facebook")
+    return bool(f) and f.get("phase", "scheduled") == "scheduled"  # records without a phase are finished
+
+
+def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None:
+    """One retry pass per run: every clip the Instagram plan selected (and every clip /pause took off
+    Facebook) that has no finished Facebook Reel gets one. The clip's own Instagram slot is used unless it
+    is too close, then the next free slot. Never raises; a half-finished upload is resumed, never restarted."""
+    if state.get("bot_paused"):
+        return
+    todo = [(e["clip"], slot) for slot, e in sorted(state.get("ig_prepared", {}).items())]
+    todo += [(cid, None) for cid, p in state["posts"].items() if p.get("fb_dropped")]
+    used = {p["facebook"]["publish_at"] for p in state["posts"].values() if _fb_done(p)}
+    seen = set()
+    for cid, target in todo:
+        p = state["posts"].get(cid)
+        if p is None or cid in seen or cid in state["skipped"] or _fb_done(p):
+            continue
+        seen.add(cid)
+        if state.get("attempts", {}).get(cid, {}).get("facebook", 0) >= MAX_ATTEMPTS:
+            continue
+        path = data / f"{cid}.mp4"
+        if not path.exists():
+            _attempt(state, cid, "facebook")
+            log(f"Facebook: {cid} skipped, file missing")
+            continue
+        free = [s for s in _slots_around(now, config["instagram_slots_et"])
+                if s - now > timedelta(minutes=12) and _iso(s) not in used]
+        own = [s for s in free if target and _iso(s) == target]
+        slots = (own + [s for s in free if s not in own])[:3]
+        channel = state["jobs"].get(p.get("job"), {}).get("channel", "")
+        caption = instagram_caption(_post_clip(cid, p), channel, config)
+        for slot in slots:
+            rec = p.get("facebook")
+
+            def progress(vid, phase, slot=slot, p=p):
+                p["facebook"] = {"video_id": vid, "phase": phase, "publish_at": _iso(slot),
+                                 "uploaded_at": _iso(now)}
+                save_state(state, home)
+            try:
+                vid = fb.schedule_reel(home, path, caption, slot, resume=rec, on_progress=progress)
+            except Exception as e:
+                code = getattr(e, "code", None)
+                if code == "too_close":
+                    continue
+                if code == "no_page":
+                    _fb_notice(state, "no_page", "Facebook is not set up: the saved Instagram login has no "
+                               "Page id (page_id). Run connect-instagram <token> again with these permissions: "
+                               + FB_PERMS, log, events)
+                    return
+                if code in FB_AUTH_CODES:
+                    _fb_notice(state, "auth", "Facebook rejected the token or its permissions: run "
+                               "connect-instagram <token> again with pages_manage_posts granted", log, events)
+                    return
+                if is_network_error(e):
+                    log(f"Facebook network problem, will retry on a later run: {e!r}")
+                    return
+                n = _attempt(state, cid, "facebook")
+                log(f"Facebook upload failed for {cid} (attempt {n}): {e!r}")
+                state["fb_status"] = f"upload failed for {cid}: {e}"[:200]
+                if n >= MAX_ATTEMPTS:
+                    _fb_notice(state, f"fail:{cid}", f"Facebook upload failed {MAX_ATTEMPTS} times, skipped: "
+                               f"{p.get('title') or cid}", log, events)
+                break
+            p["facebook"] = {"video_id": vid, "phase": "scheduled", "publish_at": _iso(slot),
+                             "uploaded_at": _iso(now)}
+            used.add(_iso(slot))
+            state.pop("fb_notice", None)
+            state.pop("fb_status", None)
+            save_state(state, home)
+            log(f"Facebook: {cid} scheduled for {_when(slot)}")
+            break
+        else:
+            log(f"Facebook: {cid} waits, no free slot far enough ahead")
+
+
 def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False,
                            events=None) -> None:
     """Pre-upload Reels for slots in the next instagram_prepare_hours; the cloud bot publishes them."""
@@ -1070,26 +1186,33 @@ def _snapshot_jobs(state: dict, config: dict, data: Path, now: datetime) -> list
 
 def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: datetime,
                        events: list[dict]) -> dict:
-    scheduled, posts = [], []
+    scheduled, posts, fb_scheduled = [], [], []
     cutoff = now - timedelta(days=30)
     for cid, p in state["posts"].items():
-        yt, ig = p.get("youtube") or {}, p.get("instagram") or {}
+        yt, ig, fbk = p.get("youtube") or {}, p.get("instagram") or {}, p.get("facebook") or {}
+        if _fb_done(p) and _parse(fbk["publish_at"]) > now and cid not in state["skipped"]:
+            fb_scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": fbk["video_id"],
+                                 "publish_at": fbk["publish_at"]})
         if yt.get("publish_at") and _parse(yt["publish_at"]) > now and not yt.get("unscheduled") \
                 and cid not in state["skipped"]:
             scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": yt["video_id"],
                               "publish_at": yt["publish_at"]})
-        stamps = [t for t in (yt.get("uploaded_at"), ig.get("posted_at")) if t]
+        stamps = [t for t in (yt.get("uploaded_at"), ig.get("posted_at"),
+                                  fbk.get("uploaded_at") if _fb_done(p) else None) if t]
         if stamps and max(_parse(t) for t in stamps) > cutoff:
             posts.append({"clip": cid, "job": p.get("job", ""), "title": p.get("title", ""),
                           "viral": p.get("viral", 0),
                           "campaign": state["jobs"].get(p.get("job"), {}).get("campaign", ""),
                           "youtube_id": yt.get("video_id", ""), "youtube_at": yt.get("publish_at", ""),
                           "instagram_id": ig.get("media_id", ""), "instagram_link": ig.get("permalink", ""),
-                          "instagram_at": ig.get("posted_at", "")})
+                          "instagram_at": ig.get("posted_at", ""),
+                          "facebook_id": fbk.get("video_id", "") if _fb_done(p) else "",
+                          "facebook_at": fbk.get("publish_at", "") if _fb_done(p) else ""})
     try:
-        ig_ok = bool(autopost_instagram.load(home).get("access_token"))
+        cfg = autopost_instagram.load(home)
+        ig_ok, fb_ok = bool(cfg.get("access_token")), bool(cfg.get("access_token") and cfg.get("page_id"))
     except Exception:
-        ig_ok = False
+        ig_ok = fb_ok = False
     waiting = 0
     for jid in state["jobs"]:
         waiting += sum(1 for c in job_clips(jid, data) if c.ai and c.id not in state.get("titles", {})
@@ -1100,10 +1223,11 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                     "paused_reason": state.get("youtube_paused"),
                     "backlog_until": max((s["publish_at"] for s in scheduled), default=None)},
         "instagram": {"connected": ig_ok},
+        "facebook": {"connected": fb_ok, "error": state.get("fb_status")},
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
         "disks": disk_usage(),
         "jobs": _snapshot_jobs(state, config, data, now),
-        "scheduled": scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
+        "scheduled": scheduled, "fb_scheduled": fb_scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
     plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
             for slot, e in state.get("ig_prepared", {}).items()]
     acks = _acks(state)
@@ -1161,10 +1285,11 @@ def _apply_ig_result(state: dict, config: dict, r: dict, data: Path, log) -> Non
         log(f"Instagram: {cid} was {r.get('status')} ({r.get('error', '')}); it will be prepared again")
 
 
-def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log) -> tuple[bool, str]:
+def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log, fb=None) -> tuple[bool, str]:
     """(done, text). done False means a network problem: keep the command for the next sync."""
     p = state["posts"].get(clip) or {}
     y = p.get("youtube") or {}
+    yt_failed = False
     if y.get("video_id") and y.get("publish_at") and _parse(y["publish_at"]) > now and not y.get("unscheduled"):
         try:
             yt.set_schedule(home, y["video_id"], None)
@@ -1172,18 +1297,30 @@ def _cmd_skip(state: dict, clip: str, now: datetime, yt, home: Path, log) -> tup
             if is_network_error(e):
                 return False, ""
             log(f"Skip {clip}: could not unschedule on YouTube: {e!r}")
-            state["skipped"][clip] = "skipped from Telegram"
-            _drop_prepared(state, clip=clip)
-            return True, f"Skipped {clip}, but YouTube would not unschedule it: it may still publish."
-        y["unscheduled"] = True
-        state["youtube_slots"].pop(y["publish_at"], None)
+            yt_failed = True
+        else:
+            y["unscheduled"] = True
+            state["youtube_slots"].pop(y["publish_at"], None)
+    note = ""
+    f = p.get("facebook")
+    if f and (f.get("phase", "scheduled") != "scheduled" or _parse(f["publish_at"]) > now):
+        try:
+            (fb or autopost_facebook).delete_video(home, f["video_id"])
+            p.pop("facebook")
+        except Exception as e:
+            if is_network_error(e):
+                return False, ""  # retried on the next sync: the YouTube part above is idempotent
+            log(f"Skip {clip}: could not delete the Facebook Reel: {e!r}")
+            note = " Facebook would not delete its Reel: it may still publish."
     state["skipped"][clip] = "skipped from Telegram"
     _drop_prepared(state, clip=clip)
-    return True, f"Skipped {p.get('title') or clip}."
+    if yt_failed:
+        return True, f"Skipped {clip}, but YouTube would not unschedule it: it may still publish." + note
+    return True, f"Skipped {p.get('title') or clip}." + note
 
 
 def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: Path,
-                   log) -> tuple[bool, str]:
+                   log, fb=None) -> tuple[bool, str]:
     cmd, args = c.get("cmd"), [str(a) for a in c.get("args") or []]
     try:
         if cmd == "add":
@@ -1195,7 +1332,7 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
             approve(args[0], state, config, home)
             return True, f"Approved {args[0]}. Its clips will post automatically."
         if cmd == "skip":
-            return _cmd_skip(state, args[0], now, yt, home, log)
+            return _cmd_skip(state, args[0], now, yt, home, log, fb)
     except (KeyError, IndexError):
         return True, f"Unknown job or clip: {args[0] if args else ''}"
     except Exception as e:
@@ -1247,7 +1384,7 @@ def _apply_reschedule(state: dict, config: dict, items: list, now: datetime, yt,
 
 
 def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt, home: Path,
-                        data: Path, log, events: list) -> None:
+                        data: Path, log, events: list, fb=None) -> None:
     acks = _acks(state)
     for r in resp.get("ig_results") or []:
         container = r.get("container_id")
@@ -1264,7 +1401,7 @@ def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt
         cid = c.get("id")
         if not cid or cid in acks["commands"]:
             continue
-        done, text = _apply_command(state, config, c, now, yt, home, log)
+        done, text = _apply_command(state, config, c, now, yt, home, log, fb)
         if done:
             acks["commands"].append(cid)
             _emit(events, "command_result", text)
@@ -1283,9 +1420,16 @@ def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt
                 else:
                     y.pop("held", None)
     _apply_reschedule(state, config, resp.get("reschedule") or [], now, yt, home, log, events)
+    # the Worker already deleted that video: record it even while paused (it protects the file from
+    # clean.ps1); _facebook_pass waits for the unpause before uploading again
+    for it in resp.get("fb_reupload") or []:
+        p = state["posts"].get(it.get("clip")) or {}
+        if it.get("video_id") and (p.get("facebook") or {}).get("video_id") == it["video_id"]:
+            p.setdefault("fb_dropped", []).append(it["video_id"])
+            p.pop("facebook")
 
 
-def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> bool:
+def _bot_sync(state, config, home, data, now, events, yt, log, bot, fb=None) -> bool:
     """Never raises: a bot problem must not stop posting. Events and acks stay until a sync works."""
     try:
         state["bot_events"] = (state.get("bot_events", []) + events)[-200:]
@@ -1300,7 +1444,7 @@ def _bot_sync(state, config, home, data, now, events, yt, log, bot) -> bool:
         return False
     new_events: list[dict] = []
     try:
-        apply_sync_response(state, config, resp, now, yt, home, data, log, new_events)
+        apply_sync_response(state, config, resp, now, yt, home, data, log, new_events, fb)
     except Exception as e:
         log(f"Bot response not fully applied: {e!r}")
         return False  # state may be stale (paused/held not applied): no cleanup this run
@@ -1340,7 +1484,8 @@ def _append_log(home: Path, lines: list[str], now: datetime) -> None:
 
 
 def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopost_instagram,
-        home: Path = HOME, data: Path = DATA, gemini=autopost_gemini, bot=autopost_bot) -> list[str]:
+        home: Path = HOME, data: Path = DATA, gemini=autopost_gemini, bot=autopost_bot,
+        facebook=autopost_facebook) -> list[str]:
     now = now or datetime.now(UTC)
     if not acquire_lock(home):
         _append_log(home, ["another run is active"], now)
@@ -1394,13 +1539,14 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             try:
                 if bot_configured(home):
                     _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed, events)
+                    _facebook_pass(state, config, now, facebook, home, data, log, events)
                 else:
                     _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:
                 log(f"Instagram step failed: {e!r}")
         if bot_configured(home):  # last, in its own isolation: posting is already done and saved
             save_state(state, home)
-            synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot)
+            synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot, facebook)
             if synced:  # cleanup only on state the Worker has just corrected (pause/hold/reschedule)
                 _clean_step(state, config, data, home, now, state["bot_events"], log)
         else:
@@ -1436,6 +1582,11 @@ def status_text(state: dict, home: Path = HOME, now: datetime | None = None,
     out.append(f"YouTube: {'connected' if yt_ok else 'NOT connected'}; paused: {state['youtube_paused'] or 'no'}")
     out.append("Instagram: " + ("config damaged" if ig is None else
                                 "connected" if ig.get("access_token") else "NOT connected"))
+    if ig is not None and ig.get("access_token"):
+        out.append("Facebook: " + ("connected" if ig.get("page_id") else
+                                   "NOT connected (no Page id: run connect-instagram <token> again with "
+                                   "pages_manage_posts)")
+                   + (f"; last problem: {state['fb_status']}" if state.get("fb_status") else ""))
     if bot_configured(home):
         held = state.get("youtube_held") or []
         out.append("Telegram bot: connected" + ("; PAUSED from Telegram" if state.get("bot_paused") else "")
@@ -1564,6 +1715,8 @@ def _platform_secrets(home: Path) -> dict[str, str]:
     ig = _read_json(home / "instagram.json")
     if ig.get("access_token") and ig.get("user_id"):
         out["IG_TOKEN"], out["IG_USER_ID"] = ig["access_token"], str(ig["user_id"])
+        if ig.get("page_id"):
+            out["FB_PAGE_ID"] = str(ig["page_id"])
     client = _read_json(home / "client_secret.json")
     client = client.get("installed") or client.get("web") or {}
     refresh = _read_json(home / "youtube_token.json").get("refresh_token")
@@ -1750,7 +1903,10 @@ HELP = """usage: autopost.py <command>
   connect-youtube         sign in to YouTube (needs data/autopost/client_secret.json)
   connect-instagram <token>
                           token = long-lived Facebook user access token from Graph API
-                          Explorer, extended in the Access Token Debugger
+                          Explorer, extended in the Access Token Debugger. Grant: pages_show_list,
+                          pages_read_engagement, pages_manage_posts, instagram_basic,
+                          instagram_content_publish, instagram_manage_insights, business_management
+                          (pages_manage_posts is needed for Facebook Page Reels)
   connect-telegram        deploy the Telegram bot to Cloudflare and pair it
   resume-youtube          resume after a YouTube lock is cleared
   install-task            run every 15 minutes with Task Scheduler"""
