@@ -1875,7 +1875,8 @@ def _tool_failure(step: str, r, home: Path, stdin: str | None = None) -> Runtime
 
 
 def _kv_namespace(run_cmd, home: Path, root: Path) -> str:
-    kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root), "capture_output": True, "text": True}
+    kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root), "capture_output": True, "text": True,
+          "encoding": "utf-8", "errors": "replace"}  # wrangler prints emoji; Windows' default cp1252 crashes
     r = run_cmd([NPX, "wrangler", "kv", "namespace", "create", "AUTOPOST"], **kw)
     out = (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")
     if r.returncode == 0:
@@ -1901,7 +1902,7 @@ def _wrangler(run_cmd, root: Path, step: str, *argv: str, stdin: str | None = No
     """Runs a command in bot/. A failure shows the scrubbed end of the output (see _tool_failure)."""
     kw = {"cwd": str(root / "bot"), "env": _tool_env(home, root)}
     if capture:
-        kw.update(capture_output=True, text=True)
+        kw.update(capture_output=True, text=True, encoding="utf-8", errors="replace")
     if stdin is not None:
         kw["input"] = stdin
     r = run_cmd(list(argv), **kw)
@@ -1996,7 +1997,7 @@ def connect_telegram(home: Path, root: Path, run_cmd=subprocess.run, http=None, 
 
 def _whoami_ok(run_cmd, home: Path, root: Path) -> bool:
     r = run_cmd([NPX, "wrangler", "whoami"], cwd=str(root / "bot"), env=_tool_env(home, root),
-                capture_output=True, text=True)
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = ((getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")).lower()
     return r.returncode == 0 and "not authenticated" not in out
 
