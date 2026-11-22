@@ -1,0 +1,80 @@
+import tempfile
+import types
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import autopost
+
+NOW = datetime(2026, 11, 23, 4, 0, tzinfo=timezone.utc)
+LATER = "2026-11-23T23:00:00Z"
+
+
+class Covers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = self.home = Path(self.tmp.name)
+        (self.data / "c1.mp4").write_bytes(b"x")
+        self.calls, self.made = [], []
+        self.yt = types.SimpleNamespace(set_thumbnail=lambda home, v, img: self.calls.append(("yt", v, img.name)))
+        self.fb = types.SimpleNamespace(set_thumbnail=lambda home, v, img: self.calls.append(("fb", v, img.name)),
+                                        public_image_url=lambda home, img: "https://cdn.example/cover.jpg")
+        self.state = {"skipped": {}, "posts": {"c1": {
+            "title": "Boat chase in GTA 6 😂", "youtube": {"video_id": "Y1", "publish_at": LATER},
+            "facebook": {"video_id": "F1", "phase": "scheduled", "publish_at": LATER}}}}
+        self.config = {"covers": True}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, video, text, out):
+        self.made.append(text)
+        out.write_bytes(b"jpeg")
+        return out
+
+    def run_covers(self, **kw):
+        autopost._run_covers(self.state, self.config, NOW, kw.get("yt", self.yt), self.fb, self.home, self.data,
+                             lambda m: None, make=self.make)
+
+    def test_sets_youtube_and_facebook_once_with_one_cover(self):
+        self.run_covers()
+        self.run_covers()
+        self.assertEqual(self.calls, [("yt", "Y1", "c1-cover.jpg"), ("fb", "F1", "c1-cover.jpg")])
+        self.assertEqual(self.made, ["Boat chase in GTA 6 😂"])
+
+    def test_off_public_or_skipped_posts_are_left_alone(self):
+        self.config["covers"] = False
+        self.run_covers()
+        self.config["covers"] = True
+        self.state["posts"]["c1"]["youtube"]["publish_at"] = "2026-11-22T00:00:00Z"  # already public
+        self.state["skipped"]["c1"] = "x"
+        self.run_covers()
+        self.assertEqual(self.calls, [])
+
+    def test_a_failing_platform_gives_up_after_three_tries_and_never_raises(self):
+        def boom(home, v, img):
+            raise RuntimeError("thumbnails not allowed")
+        for _ in range(5):
+            self.run_covers(yt=types.SimpleNamespace(set_thumbnail=boom))
+        self.assertEqual(self.state["attempts"]["c1"]["youtube_cover"], 3)
+        self.assertNotIn("cover", self.state["posts"]["c1"]["youtube"])
+        self.assertEqual(self.calls, [("fb", "F1", "c1-cover.jpg")])  # Facebook still got its cover
+
+    def test_instagram_cover_link_or_empty(self):
+        post = {"title": "t"}
+        self.assertEqual(autopost._instagram_cover("c1", post, self.config, self.fb, self.home, self.data,
+                                                   lambda m: None, make=self.make), "https://cdn.example/cover.jpg")
+        bad = {"title": "t"}
+
+        def fail(video, text, out):
+            raise RuntimeError("no frame")
+        (self.data / "c1-cover.jpg").unlink()
+        self.assertEqual(autopost._instagram_cover("c1", bad, self.config, self.fb, self.home, self.data,
+                                                   lambda m: None, make=fail), "")
+        self.assertIn("cover_error", bad)  # not retried every run
+        self.assertEqual(autopost._instagram_cover("c1", post, {"covers": False}, self.fb, self.home, self.data,
+                                                   lambda m: None, make=self.make), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

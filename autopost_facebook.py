@@ -118,3 +118,32 @@ def schedule_reel(home: Path, path: Path, description: str, publish_at: datetime
 def delete_video(home: Path, video_id: str, http=None) -> None:
     tok, _ = _cfg(home)
     _call(http, "DELETE", f"{BASE}/{video_id}", tok)
+
+
+def _multipart(fields: dict, image: Path) -> tuple[bytes, str]:
+    import uuid
+    b = uuid.uuid4().hex
+    out = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                   for k, v in fields.items())
+    out += (f'--{b}\r\nContent-Disposition: form-data; name="source"; filename="cover.jpg"\r\n'
+            "Content-Type: image/jpeg\r\n\r\n").encode() + Path(image).read_bytes() + f"\r\n--{b}--\r\n".encode()
+    return out, f"multipart/form-data; boundary={b}"
+
+
+def set_thumbnail(home: Path, video_id: str, image: Path, http=None) -> None:
+    """The Reel's cover (works while it is still scheduled; tested 2026-11-23)."""
+    tok, _ = _cfg(home)
+    body, ctype = _multipart({"is_preferred": "true"}, image)
+    _call(http, "POST", f"{BASE}/{video_id}/thumbnails", tok, data=body, headers={"Content-Type": ctype})
+
+
+def public_image_url(home: Path, image: Path, http=None) -> str:
+    """A public CDN link to the image, for Instagram's cover_url (it only takes URLs): the image is
+    stored as an unpublished Page photo, which never shows on the Page."""
+    tok, page = _cfg(home)
+    body, ctype = _multipart({"published": "false"}, image)
+    pid = _call(http, "POST", f"{BASE}/{page}/photos", tok, data=body, headers={"Content-Type": ctype})["id"]
+    images = _call(http, "GET", f"{BASE}/{pid}?fields=images", tok).get("images") or []
+    if not images:
+        raise FacebookError("Facebook stored the cover but returned no image link")
+    return max(images, key=lambda i: i.get("height", 0))["source"]

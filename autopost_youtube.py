@@ -114,6 +114,13 @@ def delete_video(home: Path, video_id: str, svc=None) -> None:
     (svc or service(home)).videos().delete(id=video_id).execute()
 
 
+def set_thumbnail(home: Path, video_id: str, image: Path, svc=None) -> None:
+    """Custom cover (JPEG, 9:16 works for Shorts; ~50 quota units). Shown on the channel page, search and
+    subscriptions, not in the swipe feed. Best after processing has finished."""
+    (svc or service(home)).thumbnails().set(
+        videoId=video_id, media_body=MediaFileUpload(str(image), mimetype="image/jpeg")).execute()
+
+
 def read_status(home: Path, video_id: str, svc=None) -> dict:
     svc = svc or service(home)
     return svc.videos().list(part="status", id=video_id).execute()["items"][0]["status"]

@@ -462,3 +462,25 @@ class Flow(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoverApi(FacebookApi):
+    def test_set_thumbnail_uploads_the_image_as_preferred(self):
+        img = self.home / "c.jpg"
+        img.write_bytes(b"JPEGDATA")
+        http = FakeHttp([{"success": True}])
+        fbk.set_thumbnail(self.home, "V9", img, http=http)
+        req = http.calls[0]
+        self.assertTrue(req.full_url.endswith("/V9/thumbnails"))
+        self.assertIn(b"JPEGDATA", req.data)
+        self.assertIn(b'name="is_preferred"\r\n\r\ntrue', req.data)
+        self.assertTrue(req.get_header("Content-type").startswith("multipart/form-data; boundary="))
+
+    def test_public_image_url_is_an_unpublished_page_photo_largest_size(self):
+        img = self.home / "c.jpg"
+        img.write_bytes(b"JPEGDATA")
+        http = FakeHttp([{"id": "P1"}, {"images": [{"height": 480, "source": "small"},
+                                                   {"height": 1920, "source": "https://cdn/big.jpg"}]}])
+        self.assertEqual(fbk.public_image_url(self.home, img, http=http), "https://cdn/big.jpg")
+        self.assertTrue(http.calls[0].full_url.endswith("/77/photos"))
+        self.assertIn(b'name="published"\r\n\r\nfalse', http.calls[0].data)

@@ -75,7 +75,8 @@ DEFAULT_CONFIG = {
     "gemini_models": autopost_gemini.MODELS_DEFAULT,
     "gemini_enabled": True,
     "youtube_window_hours": 48,
-    "youtube_lang_slots_ist": {},  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
+    "youtube_lang_slots_ist": {},
+    "covers": False,  # user's choice (on): hook text + streamer reaction cover on YouTube, Instagram, Facebook  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
     "uploads_per_24h": 6,
     "instagram_prepare_hours": 20,
     "campaigns": [],
@@ -475,10 +476,11 @@ def files_to_keep(state: dict, config: dict, data: Path = DATA, home: Path | Non
         # (a post without a youtube record is Instagram-only: YouTube never picks it up later)
         if cid in state["instagram_queue"]:
             keep.add(f"{cid}.mp4")
+    keep |= {k[:-4] + "-cover.jpg" for k in keep if k.endswith(".mp4")}  # a kept clip keeps its cover
     return keep
 
 
-CLIP_EXTS = (".mp4", ".json", ".srt", ".ass", ".vtt")
+CLIP_EXTS = (".mp4", ".json", ".srt", ".ass", ".vtt", "-cover.jpg")
 
 
 def disk_usage() -> dict:
@@ -1368,8 +1370,79 @@ def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None
             log(f"Facebook: {cid} waits, no free slot far enough ahead")
 
 
+def _cover_file(cid: str, post: dict, data: Path, log, make=None) -> Path | None:
+    """data/<clip>-cover.jpg, made once from the clip and its title; None when it cannot be made
+    (then the post keeps the platform's default frame; a clip that failed once is not retried)."""
+    out = data / f"{cid}-cover.jpg"
+    if out.exists():
+        return out
+    if post.get("cover_error"):
+        return None
+    try:
+        if make is None:
+            import autopost_cover
+            make = autopost_cover.make_cover
+        return make(data / f"{cid}.mp4", post.get("title") or "", out)
+    except Exception as e:
+        post["cover_error"] = f"{e!r}"[:200]
+        log(f"Cover for {cid} could not be made: {e!r}")
+        return None
+
+
+def _instagram_cover(cid: str, post: dict, config: dict, fb, home: Path, data: Path, log, make=None) -> str:
+    """Instagram takes a cover only as a public link at prepare time: the cover is hosted as an
+    unpublished Facebook Page photo. "" (default frame) on any problem: never blocks the Reel."""
+    if not config.get("covers"):
+        return ""
+    img = _cover_file(cid, post, data, log, make)
+    if not img:
+        return ""
+    try:
+        return fb.public_image_url(home, img)
+    except Exception as e:
+        log(f"Instagram cover link for {cid} failed, the Reel keeps its default frame: {e!r}")
+        return ""
+
+
+def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, data: Path, log, make=None) -> None:
+    """User's choice: an attractive cover (big hook text + the streamer's reaction) on every YouTube Short
+    and Facebook Reel that is not public yet. Never blocks a post: MAX_ATTEMPTS tries per platform,
+    then the post keeps its default frame."""
+    if not config.get("covers") or state.get("bot_paused"):
+        return
+    for cid, p in state["posts"].items():
+        if cid in state["skipped"] or p.get("failed"):
+            continue
+        y, f = p.get("youtube") or {}, p.get("facebook") or {}
+        todo = []
+        if y.get("video_id") and not y.get("cover") and not y.get("unscheduled") and _parse(y["publish_at"]) > now:
+            todo.append(("youtube", y, lambda img, v=y["video_id"]: yt.set_thumbnail(home, v, img)))
+        if (f.get("video_id") and f.get("phase", "scheduled") == "scheduled" and not f.get("cover")
+                and _parse(f["publish_at"]) > now):
+            todo.append(("facebook", f, lambda img, v=f["video_id"]: fb.set_thumbnail(home, v, img)))
+        todo = [t for t in todo if state.get("attempts", {}).get(cid, {}).get(f"{t[0]}_cover", 0) < MAX_ATTEMPTS]
+        if not todo or not (data / f"{cid}.mp4").exists():
+            continue
+        img = _cover_file(cid, p, data, log, make)
+        if not img:
+            continue
+        for name, rec, put in todo:
+            try:
+                put(img)
+            except Exception as e:
+                if is_network_error(e):
+                    log(f"Cover for {cid} on {name}: network problem, will retry on a later run")
+                    return
+                n = _attempt(state, cid, f"{name}_cover")
+                log(f"Cover for {cid} on {name} failed (attempt {n}): {e!r}")
+                continue
+            rec["cover"] = True
+            log(f"Cover set on {name} for {cid}")
+        save_state(state, home)
+
+
 def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False,
-                           events=None) -> None:
+                           events=None, fb=autopost_facebook) -> None:
     """Pre-upload Reels for slots in the next instagram_prepare_hours; the cloud bot publishes them."""
     if state.get("bot_paused"):
         return
@@ -1413,10 +1486,12 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         else:
             continue
         c = _post_clip(cid, post)
+        cover = _instagram_cover(cid, post, config, fb, home, data, log)
         try:
             job = state["jobs"].get(c.job, {})
-            container = ig.prepare_reel(home, path, instagram_caption(c, job.get("channel", ""), config,
-                                                                      job.get("campaign", "")))
+            caption = instagram_caption(c, job.get("channel", ""), config, job.get("campaign", ""))
+            container = (ig.prepare_reel(home, path, caption, cover_url=cover) if cover
+                         else ig.prepare_reel(home, path, caption))
         except Exception as e:
             if getattr(e, "code", None) == 190:
                 _notice(state, "ig", "auth", IG_TOKEN_MSG, log, events)
@@ -1918,12 +1993,17 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]]
             try:
                 if bot_configured(home):
-                    _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed, events)
+                    _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed, events,
+                                           fb=facebook)
                     _facebook_pass(state, config, now, facebook, home, data, log, events)
                 else:
                     _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:
                 log(f"Instagram step failed: {e!r}")
+        try:
+            _run_covers(state, config, now, youtube, facebook, home, data, log)
+        except Exception as e:  # covers are decoration: never let them stop the run
+            log(f"Covers step failed: {e!r}")
         if bot_configured(home):  # last, in its own isolation: posting is already done and saved
             save_state(state, home)
             synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot, facebook)

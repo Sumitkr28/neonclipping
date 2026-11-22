@@ -155,14 +155,16 @@ def _small_copy(path: Path) -> Path | None:
     return out
 
 
-def prepare_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep) -> str:
+def prepare_reel(home: Path, path: Path, caption: str, http=None, sleep=time.sleep, cover_url: str = "") -> str:
     """Create the container, upload the video, wait for FINISHED; return the container id
     without publishing (the cloud bot publishes it at its slot)."""
     cfg = load(home)
     tok, uid = cfg["access_token"], cfg["user_id"]
     base = f"{GRAPH}/{API_VERSION}"
-    cid = _call(http, "POST", f"{base}/{uid}/media", tok, form={
-        "media_type": "REELS", "upload_type": "resumable", "caption": caption})["id"]
+    form = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
+    if cover_url:  # a public image link; works with resumable uploads (tested 2026-11-23)
+        form["cover_url"] = cover_url
+    cid = _call(http, "POST", f"{base}/{uid}/media", tok, form=form)["id"]
     small = _small_copy(Path(path))
     try:
         body = (small or Path(path)).read_bytes()
