@@ -68,7 +68,8 @@ class WriteTitlesTests(GeminiBase):
         http = FakeHttp(reply([{"id": "a", "title": "T", "hook": "H"}]))
         out, model = G.write_titles(self.home, "Vid", [("a", "x" * 3000)], G.MODELS_DEFAULT, http,
                                     banned=["Epic gaming moment"])
-        self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H"}}, "gemini-4-hydrogen"))
+        self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H", "description": "",
+                                               "extra_hashtags": []}}, "gemini-4-hydrogen"))
         req = http.reqs[0]
         self.assertTrue(req.full_url.endswith("/models/gemini-4-hydrogen:generateContent"))
         self.assertEqual(req.get_header("X-goog-api-key"), "SECRETKEY")
@@ -95,7 +96,8 @@ class WriteTitlesTests(GeminiBase):
         items = [{"id": "a", "title": "T", "hook": "H"}]
         bare = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(items)}]}}]}).encode()
         out, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(bare))
-        self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H"}}, "gemini-4-hydrogen"))
+        self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H", "description": "",
+                                               "extra_hashtags": []}}, "gemini-4-hydrogen"))
         junk = json.dumps({"candidates": [{"content": {"parts": [{"text": "[1, 2]"}]}}]}).encode()
         _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(junk, bare))
         self.assertEqual(model, "gemini-3.8-flash")
@@ -143,13 +145,15 @@ class EnsureTitlesTests(GeminiBase):
 
     def test_stores_titles_and_flags_bad_ones(self):
         http = FakeHttp(reply([
-            {"id": "a", "title": "He <jumps> off the roof", "hook": "Watch <this>"},
+            {"id": "a", "title": "GTA 6 He <jumps> off!", "hook": "Watch <this>",
+             "description": "Would you? Tell me <below>", "extra_hashtags": ["#GTAVI", "funny", "notinpool"]},
             {"id": "b", "title": "Epic gaming moment!", "hook": "h"},
             {"id": "c", "title": "x" * 71, "hook": "h"}]))
         lines = self.ensure(http)
         t = self.state["titles"]
-        self.assertEqual(t["a"], {"title": "He jumps off the roof", "hook": "Watch this",
-                                  "model": "gemini-4-hydrogen"})
+        self.assertEqual(t["a"], {"title": "GTA 6 He jumps off!", "hook": "Watch this",
+                                  "model": "gemini-4-hydrogen", "description": "Would you? Tell me below",
+                                  "tags": ["gtavi", "funny"]})
         self.assertIn("invalid", t["b"])
         self.assertIn("invalid", t["c"])
         self.assertEqual(len(http.reqs), 1)
@@ -158,9 +162,9 @@ class EnsureTitlesTests(GeminiBase):
         self.assertIn("oh no he jumped", prompt)
 
     def test_duplicate_title_and_missing_result_invalid(self):
-        self.state["posts"]["old"] = {"title": "Same Title"}
-        self.ensure(FakeHttp(reply([{"id": "a", "title": "same title", "hook": "h"},
-                                    {"id": "b", "title": "Fresh", "hook": "h"}])))
+        self.state["posts"]["old"] = {"title": "GTA 6 Same Title"}
+        self.ensure(FakeHttp(reply([{"id": "a", "title": "GTA 6 same title", "hook": "h"},
+                                    {"id": "b", "title": "Fresh", "hook": "h", "description": "d?"}])))
         t = self.state["titles"]
         self.assertIn("invalid", t["a"])
         self.assertIn("title", t["b"])
@@ -251,14 +255,14 @@ class RunTests(GeminiBase):
         self.write_job("j", [self.clip("a", 0, 40, 70)])
         self.words("a")
         autopost.save_state(self.state, self.home)
-        http = FakeHttp(reply([{"id": "a", "title": "Previewed title", "hook": "Previewed hook"}]))
+        http = FakeHttp(reply([{"id": "a", "title": "GTA 6 Previewed title", "hook": "Previewed hook", "description": "Thoughts?"}]))
         text = autopost._cmd_preview("j", self.home, self.data, fake_gemini(http))
-        self.assertIn("Previewed title", text)
+        self.assertIn("GTA 6 Previewed title", text)
         self.assertEqual(len(http.reqs), 1)
         yt = FakeYouTube()
         down = fake_gemini(error=AssertionError("run must not call Gemini again"))
         log = autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data, gemini=down)
-        self.assertEqual(yt.uploads[0][1], "Previewed title #Shorts")
+        self.assertEqual(yt.uploads[0][1], "GTA 6 Previewed title #Shorts")
         self.assertFalse(any("failed" in line for line in log))
 
     def test_no_key_run_unchanged(self):
@@ -275,6 +279,83 @@ class RunTests(GeminiBase):
         self.assertIn("Gemini: connected; 1 clip waiting for titles", text)
         (self.home / "gemini_key.txt").unlink()
         self.assertIn("Gemini: NOT connected", autopost.status_text(self.state, self.home, NOW))
+
+
+class ViralTitleTests(GeminiBase):
+    def one(self, title, **extra):
+        self.write_job("j", [self.clip("a", 0, 40, 70)])
+        self.words("a")
+        self.state["titles"].clear()
+        http = FakeHttp(reply([{"id": "a", "title": title, "hook": "h", **{"description": "Would you?", **extra}}]))
+        self.ensure(http)
+        return self.state["titles"]["a"], http
+
+    def test_title_must_contain_topic_or_gets_prefix(self):
+        t, http = self.one("Driving Was Way Too Close!")
+        self.assertEqual(t["title"], "GTA 6: Driving Was Way Too Close!")
+        t, _ = self.one("GTA6 Airport Sneak Goes Wrong")  # already says the topic, spacing aside
+        self.assertEqual(t["title"], "GTA6 Airport Sneak Goes Wrong")
+        prompt = json.loads(http.reqs[0].data)["contents"][0]["parts"][0]["text"]
+        self.assertIn("'GTA 6'", prompt)
+        self.assertIn("#gtavi", prompt)  # the pool comes from config
+
+    def test_title_over_45_after_prefix_invalid(self):
+        t, _ = self.one("x" * 40)  # 40 + "GTA 6: " is 47
+        self.assertIn("invalid", t)
+        t, _ = self.one("GTA 6 " + "y" * 40)  # has the topic but is 46 long
+        self.assertIn("invalid", t)
+
+    def test_generic_titles_rejected_even_with_topic(self):
+        for bad in ["GTA 6 Epic gaming moment", "GTA 6: Watch till the end", "GTA 6 You won't believe this",
+                    "GTA6 - Epic Gaming Moment!", "Epic gaming moment", "GTA 6: \U0001F62D", "GTA 6", "!!!",
+                    "\U0001F62D", "GTA 6 !!!"]:
+            t, _ = self.one(bad)
+            self.assertIn("invalid", t, bad)
+        t, _ = self.one("GTA 6 Epic gaming moment in the rain")  # only an exact generic title is rejected
+        self.assertIn("title", t)
+
+    def test_candidates_skip_generic_title_with_topic(self):
+        self.write_job("j", [self.clip("a", 0, 40, 70)])
+        self.state["titles"]["a"] = {"title": "GTA 6 Epic gaming moment", "hook": "h", "model": "m"}
+        _, skipped = autopost.candidates(self.state, self.config, self.data, self.home)
+        self.assertEqual(skipped, {"a": "no AI title/hook"})
+
+    def test_at_most_one_emoji(self):
+        t, _ = self.one("GTA 6 Close Call \U0001F62D")
+        self.assertIn("title", t)
+        t, _ = self.one("GTA 6 Close Call \U0001F62D\U0001F480")
+        self.assertEqual(t, {"invalid": "more than one emoji"})
+        t, _ = self.one("GTA 6 \U0001F525 Close \U0001F480")
+        self.assertIn("invalid", t)
+
+    def test_description_must_be_one_nonempty_line(self):
+        t, _ = self.one("GTA 6 Fun", description="")
+        self.assertIn("invalid", t)
+        t, _ = self.one("GTA 6 Fun", description="  \n ")
+        self.assertIn("invalid", t)
+        t, _ = self.one("GTA 6 Fun", description="d" * 151)
+        self.assertIn("invalid", t)
+        t, _ = self.one("GTA 6 Fun", description="Line one.\n\nWould   you?  ")
+        self.assertEqual(t["description"], "Line one. Would you?")
+        self.write_job("j", [self.clip("a", 0, 40, 70)])
+        self.state["titles"].clear()
+        self.ensure(FakeHttp(reply([{"id": "a", "title": "GTA 6 Fun", "hook": "h"}])))  # key absent
+        self.assertIn("invalid", self.state["titles"]["a"])
+
+    def test_extra_hashtags_only_from_pool(self):
+        t, _ = self.one("GTA 6 Fun", extra_hashtags=["electriccar", "#PS5", "ps5", "viral", "pov"])
+        self.assertEqual(t["tags"], ["ps5", "viral"])
+        self.state["hashtag_pool"] = {"tags": ["electriccar"], "refreshed_at": "x"}
+        t, _ = self.one("GTA 6 Fun", extra_hashtags=["electriccar", "ps5"])
+        self.assertEqual(t["tags"], ["electriccar"])  # the state pool overrides the config pool
+
+    def test_old_titles_still_work(self):
+        self.write_job("j", [self.clip("a", 0, 40, 70)])
+        self.state["titles"]["a"] = {"title": "Old title", "hook": "Old hook", "model": "m"}
+        (c,), _ = autopost.candidates(self.state, self.config, self.data, self.home)
+        self.assertEqual((c.title, c.hook, c.description, c.tags), ("Old title", "Old hook", "", ()))
+        self.assertEqual(autopost.youtube_description(c, "Ch", self.config),
+                         "Old hook\n\nCredit: Ch\n\n#gta6 #gta #shorts #gaming #ch")
 
 
 if __name__ == "__main__":

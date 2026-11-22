@@ -11,7 +11,8 @@ REQUEST_TIMEOUT = 45
 _STR = {"type": "STRING"}
 RESPONSE_SCHEMA = {"type": "OBJECT", "required": ["clips"], "properties": {"clips": {
     "type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "title", "hook"],
-                               "properties": {"id": _STR, "title": _STR, "hook": _STR}}}}}
+                               "properties": {"id": _STR, "title": _STR, "hook": _STR, "description": _STR,
+                                              "extra_hashtags": {"type": "ARRAY", "items": _STR}}}}}}
 FALL_THROUGH_CODES = {404, 429, 500, 503}  # 404: retired model id
 FALL_THROUGH_STATUS = {"UNAVAILABLE", "RESOURCE_EXHAUSTED"}
 KEY_REJECTED = "Gemini key rejected: save a valid key in data\\autopost\\gemini_key.txt"
@@ -35,19 +36,26 @@ def load_key(home: Path) -> str | None:
         return None
 
 
-def _prompt(video_title: str, clips, banned) -> str:
+def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
     parts = [f'Source video: "{video_title}"', "Clips (id and what is said in each):"]
     parts += [f'- id {cid}: "{text[:SPOKEN_CAP]}"' for cid, text in clips]
     return "\n".join([
-        "You write the title and opening hook for short vertical gaming clips.",
+        f"You write metadata for {topic} gaming Shorts/Reels aimed at a US audience.",
+        f"Data from this week's top {topic} Shorts (median 5.9M views): every title contains '{topic}'; "
+        "titles are short (~40 chars); ~40% use one emotional emoji (😭😂😱💀🔥); "
+        "top performers are reactions, POV, questions, surprising moments.",
         *parts,
         "Rules:",
         "- English only.",
-        "- title: at most 70 characters, specific to what happens in that clip.",
-        "- hook: at most 90 characters, a first line that makes viewers keep watching.",
+        f"- title: MUST contain '{topic}', max 45 chars, punchy hook, at most 1 emoji, true to the clip "
+        "(no fake claims), no generic bait.",
+        "- hook: line 1 of the description, max 90 chars, one real detail from the clip.",
+        "- description: line 2, one line, max 150 chars, a short call to action with a question.",
+        "- extra_hashtags: exactly 2, chosen ONLY from this proven list: " + " ".join(f"#{t}" for t in pool),
         "- Use only facts from that clip's transcript. Never invent anything.",
         "- Never use generic bait. Never use any of these: " + "; ".join(f'"{b}"' for b in banned),
-        'Reply with JSON only: {"clips":[{"id":"...","title":"...","hook":"..."}]}, one entry per clip id.',
+        'Reply with JSON only: {"clips":[{"id":"...","title":"...","hook":"...","description":"...",'
+        '"extra_hashtags":["tag","tag"]}]}, one entry per clip id.',
     ])
 
 
@@ -95,17 +103,23 @@ def _ask(http, key, model, prompt) -> dict:
         clips = json.loads(out["candidates"][0]["content"]["parts"][0]["text"])
         if isinstance(clips, dict):  # models sometimes answer with a bare list anyway
             clips = clips["clips"]
-        return {str(c["id"]): {"title": str(c["title"]), "hook": str(c["hook"])} for c in clips}
-    except (KeyError, IndexError, TypeError, ValueError):
+        out = {}
+        for c in clips:
+            tags = c.get("extra_hashtags")
+            out[str(c["id"])] = {"title": str(c["title"]), "hook": str(c["hook"]),
+                                 "description": str(c.get("description") or ""),
+                                 "extra_hashtags": [str(t) for t in tags] if isinstance(tags, list) else []}
+        return out
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         raise GeminiError(f"{model}: reply was not the expected JSON", transient=True) from None
 
 
 def write_titles(home: Path, video_title: str, clips: list[tuple[str, str]], models: list[str],
-                 http=None, banned=()) -> tuple[dict[str, dict], str]:
+                 http=None, banned=(), topic="GTA 6", pool=()) -> tuple[dict[str, dict], str]:
     key = load_key(home)
     if not key:
         raise GeminiError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
-    prompt = _prompt(video_title, clips, banned)
+    prompt = _prompt(video_title, clips, banned, topic, pool)
     last = "no models configured"
     for model in models:
         try:

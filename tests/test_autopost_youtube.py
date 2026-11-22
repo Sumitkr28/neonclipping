@@ -159,5 +159,50 @@ class YouTubeTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), "Reconnect YouTube: python autopost.py connect-youtube")
 
 
+class TopShortsTests(unittest.TestCase):
+    def test_top_shorts_search_then_videos_list(self):
+        calls = []
+
+        class Exec:
+            def __init__(s, out):
+                s.out = out
+
+            def execute(s):
+                return s.out
+
+        class Search:
+            def list(s, **kw):
+                calls.append(("search", kw))
+                return Exec({"items": [{"id": {"videoId": "v1"}}, {"id": {"videoId": "v2"}}, {"id": {}}]})
+
+        class Videos:
+            def list(s, **kw):
+                calls.append(("videos", kw))
+                return Exec({"items": [{"snippet": {"title": "T1", "description": "D1"},
+                                        "statistics": {"viewCount": "123"}},
+                                       {"snippet": {"title": "T2"}, "statistics": {}}]})
+
+        class Svc:
+            search, videos = (lambda s: Search()), (lambda s: Videos())
+
+        out = yt.top_shorts(Path("."), "GTA 6", "2026-11-14T12:00:00Z", svc=Svc())
+        self.assertEqual(out, [{"title": "T1", "description": "D1", "views": 123},
+                               {"title": "T2", "description": "", "views": 0}])
+        s, v = calls[0][1], calls[1][1]
+        self.assertEqual((s["q"], s["order"], s["regionCode"], s["publishedAfter"], s["videoDuration"]),
+                         ("GTA 6", "viewCount", "US", "2026-11-14T12:00:00Z", "short"))
+        self.assertEqual(v["id"], "v1,v2")
+
+    def test_top_shorts_no_results_skips_videos_call(self):
+        class Search:
+            def list(s, **kw):
+                return type("E", (), {"execute": lambda s: {}})()
+
+        class Svc:
+            search = lambda s: Search()  # noqa: E731
+
+        self.assertEqual(yt.top_shorts(Path("."), "q", "t", svc=Svc()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

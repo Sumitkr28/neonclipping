@@ -4,7 +4,7 @@ import os
 import contextlib
 import io
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import autopost
 import autopost_bot
@@ -35,6 +35,14 @@ class FakeYouTube:
             raise self.fail("boom")
         self.uploads.append((path.stem, title, publish_at))
         return f"vid{len(self.uploads)}"
+
+    def top_shorts(self, home, query, after_iso, svc=None):
+        self.searches = getattr(self, "searches", []) + [(query, after_iso)]
+        if self.top_error:
+            raise self.top_error
+        return self.top
+
+    top, top_error = [{"title": "GTA 6 a #gta6 #funny", "description": "#funny #pov", "views": 5}] * 2, None
 
     def read_status(self, home, video_id, svc=None):
         return {} if self.locked else {"publishAt": "x", "uploadStatus": "uploaded"}
@@ -943,6 +951,63 @@ class TestAutoClean(Run):
         st = autopost.load_state(self.home)
         self.assertEqual(len(yt.uploads), 1)
         self.assertEqual(st["instagram_queue"], [])
+
+
+class PoolRefreshTests(Base):
+    def vids(self):
+        v = lambda t, d, n: {"title": t, "description": d, "views": n}  # noqa: E731
+        return [v("GTA 6 #GTA6 #Shorts #ps5 #viral", "#PS5 #funny #Rockstar", 100),
+                v("x #ps5 #viral #funny", "", 50),
+                v("y #viral #gaming", "#café #café", 1000),
+                v("z #funny #café #solo", "", 10)]
+
+    def refresh(self, yt, now=NOW):
+        return autopost.refresh_hashtag_pool(self.state, self.config, self.home, now, yt)
+
+    def test_pool_refresh_weekly_ranks_by_views_ascii_min2_excludes_core(self):
+        yt = FakeYouTube()
+        yt.top = self.vids()
+        lines = self.refresh(yt)
+        # views: viral 1150, funny 160, ps5 150; cafe is not ASCII, solo/rockstar used once, core excluded
+        self.assertEqual(self.state["hashtag_pool"], {"tags": ["viral", "funny", "ps5"],
+                                                      "refreshed_at": "2026-11-21T12:00:00Z"})
+        self.assertTrue(lines and "#viral" in lines[0])
+        self.assertEqual(yt.searches[0][0], "GTA 6")
+        self.assertEqual(yt.searches[0][1], "2026-11-14T12:00:00Z")
+        # fresh pool: no new search for 7 days, then one more
+        self.refresh(yt, NOW + timedelta(days=6))
+        self.assertEqual(len(yt.searches), 1)
+        self.refresh(yt, NOW + timedelta(days=7))
+        self.assertEqual(len(yt.searches), 2)
+
+    def test_pool_is_capped_at_12(self):
+        yt = FakeYouTube()
+        yt.top = [{"title": " ".join(f"#t{i:02d}" for i in range(20)), "description": "", "views": 1}] * 2
+        self.refresh(yt)
+        self.assertEqual(len(self.state["hashtag_pool"]["tags"]), 12)
+
+    def test_pool_refresh_failure_keeps_old_pool(self):
+        self.state["hashtag_pool"] = {"tags": ["old"], "refreshed_at": "2026-11-01T00:00:00Z"}
+        yt = FakeYouTube()
+        yt.top_error = RuntimeError("token=SECRET boom")
+        lines = self.refresh(yt)
+        self.assertEqual(self.state["hashtag_pool"]["tags"], ["old"])
+        self.assertTrue(lines and "SECRET" not in lines[0])
+        self.refresh(yt, NOW + timedelta(hours=1))  # backs off: failures do not burn quota every run
+        self.assertEqual(len(yt.searches), 1)
+        yt.top = []  # an empty result is also a failure
+        yt.top_error = None
+        self.refresh(yt, NOW + timedelta(days=2))
+        self.assertEqual(self.state["hashtag_pool"]["tags"], ["old"])
+
+    def test_pool_refresh_skips_when_youtube_not_connected_or_paused(self):
+        yt = FakeYouTube(fail=autopost_youtube.AuthError)
+        self.assertEqual(self.refresh(yt), [])
+        self.assertNotIn("hashtag_pool", self.state)
+        self.state["youtube_paused"] = "quota"
+        yt = FakeYouTube()
+        self.assertEqual(self.refresh(yt), [])
+        self.assertFalse(hasattr(yt, "searches"))
 
 
 if __name__ == "__main__":

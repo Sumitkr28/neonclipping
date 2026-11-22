@@ -93,25 +93,69 @@ class CandidateTests(Base):
         self.assertEqual(autopost.job_clips("nope", self.data), [])
 
 
-class CaptionTests(Base):
+class CaptionFormatTests(Base):
+    def vc(self, **kw):
+        return Clip("a", "j", "GTA 6 Driving Was Way Too Close! 😭", "He clips the wall at full speed",
+                    1, 0, 1, True, description="Would you drive it like this?", tags=kw.get("tags", ("gtavi", "funny")))
+
+    def test_youtube_and_social_text_formats(self):
+        c = self.vc()
+        self.assertEqual(autopost.youtube_title(c), "GTA 6 Driving Was Way Too Close! 😭 #Shorts")
+        self.assertEqual(
+            autopost.youtube_description(c, "MrBeast Gaming", self.config),
+            "He clips the wall at full speed\nWould you drive it like this?\n\nCredit: MrBeast Gaming\n\n"
+            "#gta6 #gta #shorts #gaming #gtavi #funny #mrbeastgaming")
+        self.assertEqual(
+            autopost.instagram_caption(c, "MrBeast Gaming", self.config),
+            "GTA 6 Driving Was Way Too Close! 😭\nHe clips the wall at full speed\nWould you drive it like this?"
+            "\n\nCredit: MrBeast Gaming\n\n#gta6 #gta #reels #gaming #gtavi #funny #mrbeastgaming")
+
+    def test_creator_tag_from_channel(self):
+        self.assertEqual(autopost.creator_tag("MrBeast Gaming!"), "mrbeastgaming")
+        self.assertEqual(autopost.creator_tag("  "), "")
+        tags = autopost.hashtags(self.vc(), "Nick's 3D-Games", self.config, False)
+        self.assertIn("nicks3dgames", tags)
+        self.assertNotIn("", autopost.hashtags(self.vc(), "", self.config, False))
+
+    def test_hashtag_order_and_dedupe_and_cap(self):
+        self.config["campaigns"] = [{"name": "Camp", "hashtags": ["#Ad", "GTA6", "Sponsor"]}]
+        c = self.vc(tags=("Gaming", "funny"))  # "gaming" duplicates a core tag
+        self.assertEqual(autopost.hashtags(c, "Gaming", self.config, False, "Camp"),
+                         ["gta6", "gta", "shorts", "gaming", "funny", "ad", "sponsor"])
+        self.assertEqual(autopost.hashtags(c, "x", self.config, True, "Missing")[-1], "x")
+
+    def test_campaign_tags_never_dropped_by_cap(self):
+        c = self.vc(tags=("gtavi", "funny"))
+        self.config["campaigns"] = [{"name": "C", "hashtags": ["dasgasdom3", "#Req2", "req3"]}]
+        got = autopost.hashtags(c, "Chan", self.config, False, "C")  # 4 core + 2 + creator + 3 = 10
+        self.assertEqual(got, ["gta6", "gta", "shorts", "gaming", "gtavi", "funny", "chan", "dasgasdom3", "req2", "req3"])
+        self.config["campaigns"][0]["hashtags"] += ["req4", "req5"]  # 12 -> the cap trims creator and a pick
+        got = autopost.hashtags(c, "Chan", self.config, True, "C")
+        self.assertEqual(len(got), 10)
+        self.assertTrue({"dasgasdom3", "req2", "req3", "req4", "req5", "gta6", "reels"} <= set(got))
+        self.assertNotIn("chan", got)
+        self.config["campaigns"][0]["hashtags"] = [f"c{i}" for i in range(14)]  # more than the cap: all stay
+        got = autopost.hashtags(c, "Chan", self.config, True, "C")
+        self.assertTrue({f"c{i}" for i in range(14)} <= set(got) and {"gta6", "reels"} <= set(got))
+
+    def test_tags_sanitised(self):
+        self.assertEqual([autopost.clean_tag(t) for t in ["#Ab1", "123", "a-b", "", "a b", "#", "éa", "x"]],
+                         ["ab1", "", "", "", "", "", "", "x"])
+        self.config["campaigns"] = [{"name": "C", "hashtags": ["#ok", "2024", "bad!", "a_b"]}]
+        self.assertEqual(autopost.campaign_tags(self.config, "C"), ["ok"])
+        self.assertEqual(autopost.creator_tag("2024 !!"), "")
+
+    def test_instagram_limit_keeps_hashtags(self):
+        c = Clip("a", "j", "t", "h" * 3000, 1, 0, 1, True, description="d")
+        cap = autopost.instagram_caption(c, "Ch", self.config)
+        self.assertLessEqual(len(cap), 2200)
+        self.assertTrue(cap.endswith("#ch"))
+
     def test_youtube_title_limit(self):
         c = Clip("a", "j", "x" * 150, "h", 1, 0, 1, True)
         t = autopost.youtube_title(c)
         self.assertTrue(len(t) <= 100 and t.endswith(" #Shorts"))
         self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #Shorts")
-
-    def test_captions_have_hook_credit_hashtags(self):
-        c = Clip("a", "j", "t", "He did not see this coming", 1, 0, 1, True)
-        self.assertEqual(autopost.youtube_description(c, "MrBeast Gaming", self.config),
-                         "He did not see this coming\n\nCredit: MrBeast Gaming\n\n#GTA6 #GTA #gaming #shorts")
-        self.assertEqual(autopost.instagram_caption(c, "MrBeast Gaming", self.config),
-                         "He did not see this coming\n\nCredit: MrBeast Gaming\n\n#GTA6 #GTA #gaming #reels")
-
-    def test_instagram_caption_limit(self):
-        c = Clip("a", "j", "t", "h" * 3000, 1, 0, 1, True)
-        cap = autopost.instagram_caption(c, "Ch", self.config)
-        self.assertLessEqual(len(cap), 2200)
-        self.assertTrue(cap.endswith("#reels"))
 
 
 class ScheduleTests(Base):

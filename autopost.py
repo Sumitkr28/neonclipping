@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -61,8 +62,12 @@ DEFAULT_CONFIG = {
     "review": True,
     "youtube_enabled": True,
     "instagram_enabled": True,
-    "hashtags_youtube": "#GTA6 #GTA #gaming #shorts",
-    "hashtags_instagram": "#GTA6 #GTA #gaming #reels",
+    "topic": "GTA 6",
+    "hashtags_core_youtube": ["gta6", "gta", "shorts", "gaming"],
+    "hashtags_core_social": ["gta6", "gta", "reels", "gaming"],
+    "hashtag_pool": ["gtavi", "gta6gameplay", "rockstargames", "grandtheftauto", "ps5", "viral",
+                     "trending", "funny", "gamingshorts", "comedy", "pov"],
+    "hashtag_refresh_days": 7,
     "make": {"count": 8, "min_len": 30, "max_len": 60, "mode": "deep",
              # user's choice: Hormozi subtitles (white, cyan pop on the spoken word, thick outline)
              "caption_style": "hormozi", "language": "en", "moment_profile": "balanced"},
@@ -151,6 +156,8 @@ class Clip:
     end: float
     ai: bool
     src: str = ""  # source video key; empty means "same as the job"
+    description: str = ""  # line 2 of the post text (older stored titles have none)
+    tags: tuple = ()  # the 2 extra hashtags picked from the pool
 
     @property
     def source(self) -> str:
@@ -235,8 +242,9 @@ def candidates(state: dict, config: dict, data: Path = DATA,
                 if "invalid" in t:
                     skipped[c.id] = f"no good title from Gemini: {t['invalid']}"
                     continue
-                c = dataclasses.replace(c, title=t["title"], hook=t["hook"])
-            if not has_ai_writing(c):
+                c = dataclasses.replace(c, title=t["title"], hook=t["hook"],
+                                        description=t.get("description", ""), tags=tuple(t.get("tags", ())))
+            if not has_ai_writing(c) or is_generic(c.title, config.get("topic", "")):
                 skipped[c.id] = "no AI title/hook"
             elif not (data / f"{c.id}.mp4").exists():
                 skipped[c.id] = "file missing"
@@ -268,21 +276,62 @@ def youtube_title(c: Clip) -> str:
     return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
 
 
-def _caption(c: Clip, channel: str, hashtags: str, limit: int | None = None) -> str:
-    hook = _plain(c.hook).strip()
+def clean_tag(t) -> str:
+    """A hashtag body: [a-z0-9]+ with at least one letter, else ''. A leading # is stripped."""
+    t = str(t).strip().lstrip("#").lower()
+    return t if re.fullmatch(r"[a-z0-9]+", t) and re.search(r"[a-z]", t) else ""
+
+
+def creator_tag(channel: str) -> str:
+    return clean_tag(re.sub(r"[^a-z0-9]", "", channel.lower()))
+
+
+def campaign_tags(config: dict, campaign: str) -> list[str]:
+    for camp in config.get("campaigns", []):
+        if camp.get("name") == campaign:
+            return [t for t in map(clean_tag, camp.get("hashtags", [])) if t]
+    return []
+
+
+MAX_TAGS = 10
+
+
+def hashtags(c: Clip, channel: str, config: dict, social: bool, campaign: str = "") -> list[str]:
+    """Core, the 2 picks, the creator tag, the campaign's tags; deduped, at most 10 -- except that
+    every campaign tag is always kept (a campaign may require them) and so are #gta6 and the platform
+    core tag (#shorts / #reels). The cap trims the other core tags, picks and creator tag, in that order."""
+    core = [t for t in map(clean_tag, config["hashtags_core_social" if social else "hashtags_core_youtube"]) if t]
+    camp = campaign_tags(config, campaign)
+    out: list[str] = []
+    for t in [*core, *map(clean_tag, c.tags[:2]), creator_tag(channel), *camp]:
+        if t and t not in out:
+            out.append(t)
+    keep = {t for t in core if t in ("gta6", "shorts", "reels")} | set(camp)
+    drop: set[str] = set()
+    for t in reversed(out):  # trim from the low-priority end
+        if len(out) - len(drop) <= MAX_TAGS:
+            break
+        if t not in keep:
+            drop.add(t)
+    return [t for t in out if t not in drop]
+
+
+def _caption(lines: list[str], channel: str, tags: list[str], limit: int | None = None) -> str:
+    body = "\n".join(_plain(x).strip() for x in lines if x.strip())
     credit = f"\n\nCredit: {_plain(channel)}" if channel.strip() else ""
-    tail = f"{credit}\n\n{hashtags}"
+    tail = f"{credit}\n\n" + " ".join("#" + t for t in tags)
     if limit is not None:
-        hook = hook[:max(0, limit - len(tail))]
-    return hook + tail
+        body = body[:max(0, limit - len(tail))]
+    return body + tail
 
 
-def youtube_description(c: Clip, channel: str, config: dict) -> str:
-    return _caption(c, channel, config["hashtags_youtube"])
+def youtube_description(c: Clip, channel: str, config: dict, campaign: str = "") -> str:
+    return _caption([c.hook, c.description], channel, hashtags(c, channel, config, False, campaign))
 
 
-def instagram_caption(c: Clip, channel: str, config: dict) -> str:
-    return _caption(c, channel, config["hashtags_instagram"], 2200)
+def instagram_caption(c: Clip, channel: str, config: dict, campaign: str = "") -> str:
+    """Instagram and Facebook: the title first, then the same lines."""
+    return _caption([c.title, c.hook, c.description], channel, hashtags(c, channel, config, True, campaign), 2200)
 
 
 def slots_utc(day_et: date, times: list[str]) -> list[datetime]:
@@ -732,6 +781,7 @@ def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
 
 
 TITLE_MAX, HOOK_MAX, TITLES_RETRY = 70, 90, timedelta(minutes=60)
+TOPIC_TITLE_MAX, DESC_MAX = 45, 150
 TITLES_BUDGET = 150  # seconds: after this, no new Gemini request is started this run
 
 
@@ -743,19 +793,103 @@ def _spoken(clip_id: str, data: Path) -> str:
         return ""
 
 
-def _check_title(title: str, hook: str, taken: set[str]) -> tuple[str, str] | str:
-    """(clean title, clean hook), or the reason it was rejected."""
+def _strip_topic(title: str, topic: str) -> str:
+    """The title without the topic (spacing and case insensitive) and the punctuation right after it."""
+    pat = r"\s*".join(re.escape(ch) for ch in topic.replace(" ", ""))
+    return re.sub(pat + r"\s*[:\-|,.!?]*\s*", " ", title, count=1, flags=re.I).strip() if topic else title
+
+
+def is_generic(title: str, topic: str = "") -> bool:
+    """A copied example or 'Activity highlight N', also when it only has the topic added to it."""
+    t = _strip_topic(title, topic)
+    return norm_title(t) in COPIED_NORMS or bool(ACTIVITY_TITLE.match(t.strip()))
+
+
+def _check_description(d) -> str:
+    """One clean line (whitespace collapsed), or '' when it is unusable; callers reject '' and long ones."""
+    return " ".join(_plain(str(d or "")).split())
+
+
+def _check_title(title: str, hook: str, taken: set[str], topic: str = "") -> tuple[str, str] | str:
+    """(clean title, clean hook), or the reason it was rejected.
+    With a topic the title must contain it (prefixed "<topic>: " when that still fits) and be <= 45."""
     title, hook = _plain(title).strip(), _plain(hook).strip()
     if not title or not hook:
         return "blank title or hook"
-    if len(title) > TITLE_MAX or len(hook) > HOOK_MAX:
+    if is_generic(title, topic):  # judged before any topic prefix is added
+        return "generic title"
+    limit = TITLE_MAX
+    if topic:
+        limit = TOPIC_TITLE_MAX
+        if not re.search(r"[A-Za-z0-9]", _strip_topic(title, topic)):
+            return "generic title"  # nothing but the topic, emoji or punctuation
+        if _strip_topic(title, topic) == title:  # topic absent
+            title = f"{topic}: {title}"
+        if sum(unicodedata.category(ch) == "So" for ch in title) > 1:
+            return "more than one emoji"  # rejected, not trimmed: a cut emoji could change the meaning
+    if len(title) > limit or len(hook) > HOOK_MAX:
         return "title or hook too long"
     n = norm_title(title)
-    if n in COPIED_NORMS or ACTIVITY_TITLE.match(title):
-        return "generic title"
     if n in taken:
         return "duplicate title"
     return title, hook
+
+
+def hashtag_pool(state: dict, config: dict) -> list[str]:
+    return (state.get("hashtag_pool") or {}).get("tags") or config["hashtag_pool"]
+
+
+def _picks(raw, pool: list[str]) -> list[str]:
+    """Up to 2 of Gemini's extra hashtags, only those in the pool."""
+    allowed = {clean_tag(t) for t in pool} - {""}
+    out: list[str] = []
+    for t in raw if isinstance(raw, list) else []:
+        t = clean_tag(t)
+        if t in allowed and t not in out:
+            out.append(t)
+    return out[:2]
+
+
+POOL_SIZE, POOL_MIN_VIDEOS, POOL_RETRY = 12, 2, timedelta(hours=24)
+
+
+def refresh_hashtag_pool(state: dict, config: dict, home: Path, now: datetime,
+                         yt=autopost_youtube) -> list[str]:
+    """Weekly: rank the hashtags of the topic's most-viewed Shorts of the last 7 days by total views.
+    About 101 quota units per refresh. On any failure the old pool stays and the next try is 24 h away."""
+    cur = state.get("hashtag_pool") or {}
+    if cur.get("refreshed_at") and _parse(cur["refreshed_at"]) + timedelta(days=config["hashtag_refresh_days"]) > now:
+        return []
+    if state.get("hashtag_pool_retry_at") and _parse(state["hashtag_pool_retry_at"]) > now:
+        return []
+    if state.get("youtube_paused"):
+        return []
+    try:
+        yt.service(home)
+    except yt.AuthError:
+        return []  # YouTube not connected: nothing to refresh with
+    except Exception as e:
+        state["hashtag_pool_retry_at"] = _iso(now + POOL_RETRY)
+        return [f"Hashtag pool refresh skipped: {e!r}"]
+    try:
+        videos = yt.top_shorts(home, config["topic"], _iso(now - timedelta(days=7)))
+        core = {t.lower() for t in config["hashtags_core_youtube"] + config["hashtags_core_social"]}
+        used: dict[str, int] = {}
+        views: dict[str, int] = {}
+        for v in videos:
+            for t in {t.lower() for t in re.findall(r"#(\w+)", f"{v['title']} {v['description']}")}:
+                if t.isascii() and t not in core:
+                    used[t] = used.get(t, 0) + 1
+                    views[t] = views.get(t, 0) + int(v["views"])
+        tags = sorted((t for t in used if used[t] >= POOL_MIN_VIDEOS), key=lambda t: (-views[t], t))[:POOL_SIZE]
+        if not tags:
+            raise ValueError("no hashtag was used by 2 or more videos")
+    except Exception as e:  # never let this stop posting; the old pool keeps working
+        state["hashtag_pool_retry_at"] = _iso(now + POOL_RETRY)
+        return [f"Hashtag pool refresh failed, keeping the old pool: {type(e).__name__}"]
+    state["hashtag_pool"] = {"tags": tags, "refreshed_at": _iso(now)}
+    state.pop("hashtag_pool_retry_at", None)
+    return [f"Hashtag pool refreshed: {' '.join('#' + t for t in tags)}"]
 
 
 def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
@@ -769,6 +903,7 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
     retry = state.setdefault("titles_retry_at", {})
     lines: list[str] = []
     started = clock()
+    pool = hashtag_pool(state, config)
     for job_id, job in state["jobs"].items():
         todo = [c for c in job_clips(job_id, data) if c.ai and c.id not in titles
                 and c.id not in state["posts"] and c.id not in state["skipped"]]
@@ -780,7 +915,7 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
         try:
             got, model = gemini.write_titles(
                 home, job.get("title", ""), [(c.id, _spoken(c.id, data)) for c in todo],
-                config["gemini_models"], banned=list(COPIED_TITLES))
+                config["gemini_models"], banned=list(COPIED_TITLES), topic=config["topic"], pool=pool)
         except Exception as e:  # GeminiError, or anything odd: never let titling stop posting
             retry[job_id] = _iso(now + TITLES_RETRY)
             lines.append(f"Gemini titles for job {job_id} failed, retrying in 60 minutes: {e}")
@@ -791,12 +926,17 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
         taken.discard("")
         for c in todo:
             r = got.get(c.id)
-            r = _check_title(r["title"], r["hook"], taken) if r else "Gemini returned nothing for this clip"
+            r = _check_title(r["title"], r["hook"], taken, config["topic"]) if r else "Gemini returned nothing for this clip"
             if isinstance(r, str):
                 titles[c.id] = {"invalid": r}
                 lines.append(f"Gemini title rejected for {c.id}: {r}")
+            elif not (desc := _check_description(got[c.id].get("description"))) or len(desc) > DESC_MAX:
+                titles[c.id] = {"invalid": "missing or too long description"}
+                lines.append(f"Gemini title rejected for {c.id}: missing or too long description")
             else:
-                titles[c.id] = {"title": r[0], "hook": r[1], "model": model}
+                g = got[c.id]
+                titles[c.id] = {"title": r[0], "hook": r[1], "model": model, "description": desc,
+                                "tags": _picks(g.get("extra_hashtags"), pool)}
                 taken.add(norm_title(r[0]))
                 lines.append(f"Gemini ({model}) titled {c.id}: {r[0]}")
     return lines
@@ -815,12 +955,12 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
     clips, skipped = candidates(sim, config, data, home)
     plan = {c.id: s for s, c in plan_youtube(sim, config, clips, now)}
     counts = dict(sim["instagram_day_count"])
-    channel = sim["jobs"][job].get("channel", "")
+    channel, camp = sim["jobs"][job].get("channel", ""), sim["jobs"][job].get("campaign", "")
     lines = []
     for c in (c for c in clips if c.job == job):
         slot = plan.get(c.id)
         lines += [f"[{c.viral:g}] {youtube_title(c)}",
-                  "    " + youtube_description(c, channel, config).replace(chr(10), chr(10) + "    ")]
+                  "    " + youtube_description(c, channel, config, camp).replace(chr(10), chr(10) + "    ")]
         if slot is None:
             lines.append("    YouTube: waiting for a free slot")
         else:
@@ -830,7 +970,7 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
             lines.append(f"    YouTube: {_when(slot)}")
             lines.append("    Instagram: yes" if ig else "    Instagram: no")
             if ig:
-                lines.append("    " + instagram_caption(c, channel, config).replace("\n", "\n    "))
+                lines.append("    " + instagram_caption(c, channel, config, camp).replace("\n", "\n    "))
         lines.append(f"    {data / (c.id + '.mp4')}")
     ids = {c.id for c in job_clips(job, data)}
     for cid, why in {**sim["skipped"], **skipped}.items():
@@ -844,7 +984,7 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
 
 def _post_record(c: Clip) -> dict:
     return {"job": c.job, "src": c.src, "start": c.start, "end": c.end, "title": c.title,
-            "hook": c.hook, "viral": c.viral}
+            "hook": c.hook, "viral": c.viral, "description": c.description, "tags": list(c.tags)}
 
 
 def is_network_error(e: BaseException) -> bool:
@@ -894,16 +1034,15 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
         log(f"YouTube unavailable: {e!r}")
         return False
     _notice_clear(state, "yt")
-    tags = [t.lstrip("#") for t in config["hashtags_youtube"].split()]
     for slot, c in plan_youtube(state, config, clips, now):
         path = data / f"{c.id}.mp4"
         if not path.exists():
             state["skipped"][c.id] = "file missing"
             continue
-        channel = state["jobs"][c.job].get("channel", "")
+        channel, camp = state["jobs"][c.job].get("channel", ""), state["jobs"][c.job].get("campaign", "")
         try:
-            vid = yt.upload(home, path, youtube_title(c), youtube_description(c, channel, config),
-                            slot, tags, svc=svc)
+            vid = yt.upload(home, path, youtube_title(c), youtube_description(c, channel, config, camp),
+                            slot, hashtags(c, channel, config, False, camp), svc=svc)
         except yt.QuotaExceeded:
             log("YouTube quota exceeded: will retry on a later run")
             return False
@@ -960,11 +1099,11 @@ def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -
             post["failed"] = "file missing"
             log(f"Instagram: {cid} skipped, file missing")
             continue
-        c = Clip(cid, post["job"], post["title"], post["hook"], post["viral"],
-                 post["start"], post["end"], True)
+        c = _post_clip(cid, post)
         try:
-            channel = state["jobs"].get(c.job, {}).get("channel", "")
-            media_id, link = ig.post_reel(home, path, instagram_caption(c, channel, config))
+            job = state["jobs"].get(c.job, {})
+            media_id, link = ig.post_reel(home, path, instagram_caption(c, job.get("channel", ""), config,
+                                                                        job.get("campaign", "")))
         except Exception as e:  # InstagramError, or anything odd (KeyError, timeout, ...)
             if getattr(e, "code", None) == 190:
                 _notice(state, "ig", "auth", IG_TOKEN_MSG, log, None)
@@ -995,7 +1134,8 @@ def _fail(state: dict, cid: str, post: dict, why: str) -> None:
 
 
 def _post_clip(cid: str, post: dict) -> Clip:
-    return Clip(cid, post["job"], post["title"], post["hook"], post["viral"], post["start"], post["end"], True)
+    return Clip(cid, post["job"], post["title"], post["hook"], post["viral"], post["start"], post["end"], True,
+                description=post.get("description", ""), tags=tuple(post.get("tags", ())))
 
 
 FB_PERMS = ("pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, "
@@ -1055,8 +1195,8 @@ def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None
                 if s - now > timedelta(minutes=12) and _iso(s) not in used]
         own = [s for s in free if target and _iso(s) == target]
         slots = (own + [s for s in free if s not in own])[:3]
-        channel = state["jobs"].get(p.get("job"), {}).get("channel", "")
-        caption = instagram_caption(_post_clip(cid, p), channel, config)
+        job = state["jobs"].get(p.get("job"), {})
+        caption = instagram_caption(_post_clip(cid, p), job.get("channel", ""), config, job.get("campaign", ""))
         for slot in slots:
             rec = p.get("facebook")
 
@@ -1145,11 +1285,11 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
             pool.remove((cid, post))
         else:
             continue
-        c = Clip(cid, post["job"], post["title"], post["hook"], post["viral"],
-                 post["start"], post["end"], True)
+        c = _post_clip(cid, post)
         try:
-            channel = state["jobs"].get(c.job, {}).get("channel", "")
-            container = ig.prepare_reel(home, path, instagram_caption(c, channel, config))
+            job = state["jobs"].get(c.job, {})
+            container = ig.prepare_reel(home, path, instagram_caption(c, job.get("channel", ""), config,
+                                                                      job.get("campaign", "")))
         except Exception as e:
             if getattr(e, "code", None) == 190:
                 _notice(state, "ig", "auth", IG_TOKEN_MSG, log, events)
@@ -1598,6 +1738,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             except Exception as e:
                 log(f"Instagram token refresh failed: {e!r}")
         state["last_run"] = _iso(now)
+        try:
+            lines.extend(refresh_hashtag_pool(state, config, home, now, youtube))
+        except Exception as e:
+            log(f"Hashtag pool step failed: {e!r}")
         try:
             lines.extend(ensure_titles(state, config, data, home, now, gemini))
         except Exception as e:

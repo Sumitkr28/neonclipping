@@ -115,3 +115,16 @@ def read_status(home: Path, video_id: str, svc=None) -> dict:
 
 def is_locked(status: dict) -> bool:
     return "publishAt" not in status or status.get("uploadStatus") in ("rejected", "failed")
+
+
+def top_shorts(home: Path, query: str, after_iso: str, svc=None) -> list[dict]:
+    """The most-viewed US Shorts for `query` since `after_iso`: search.list (100 units) + videos.list (1)."""
+    svc = svc or service(home)
+    found = svc.search().list(part="id", q=query, type="video", videoDuration="short", order="viewCount",
+                              publishedAfter=after_iso, regionCode="US", maxResults=50).execute()
+    ids = [i["id"]["videoId"] for i in found.get("items", []) if i.get("id", {}).get("videoId")]
+    if not ids:
+        return []
+    items = svc.videos().list(part="snippet,statistics", id=",".join(ids)).execute().get("items", [])
+    return [{"title": i["snippet"].get("title", ""), "description": i["snippet"].get("description", ""),
+             "views": int(i.get("statistics", {}).get("viewCount", 0))} for i in items]
