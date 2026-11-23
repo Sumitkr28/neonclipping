@@ -1839,6 +1839,42 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     log(f"Mythology Short for {day}: being made")
 
 
+def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, studio=None, gem=autopost_gemini,
+                     yt=autopost_youtube) -> None:
+    """The uploaded mythology Short gets YouTube Studio's Gemini thumbnail (best design, picked by Gemini, used
+    as it is: user's choice). 3 tries, then it keeps YouTube's own frame."""
+    from PIL import Image
+    for day, rec in (state.get("myth") or {}).items():
+        if rec.get("status") != "uploaded" or rec.get("thumb") or rec.get("thumb_tries", 0) >= 3:
+            continue
+        rec["thumb_tries"] = rec.get("thumb_tries", 0) + 1
+        studio = studio or __import__("autopost_studio")
+        try:
+            designs = studio.gemini_designs(rec["video_id"], data / "studio_thumbs")
+            best = 0
+            if len(designs) > 1:
+                try:
+                    best = gem.choose_image(home, rec.get("title", ""), designs, config["gemini_models"])
+                except Exception as e:
+                    log(f"Gemini could not compare the mythology designs, using the first: {e!r}")
+            out = data / "studio_thumbs" / f"myth_{rec['video_id']}.jpg"
+            Image.open(designs[best]).convert("RGB").save(out, "JPEG", quality=92)
+            yt.set_thumbnail(home / "mythology", rec["video_id"], out)
+            rec["thumb"] = True
+            for f in designs + [out]:
+                f.unlink(missing_ok=True)
+            log(f"Mythology thumbnail set for {day} (design {best + 1} of {len(designs)})")
+        except Exception as e:
+            log(f"Mythology thumbnail for {day} failed (try {rec['thumb_tries']}): {e!r}")
+        finally:
+            try:
+                studio.close_chrome()
+            except Exception:
+                pass
+        save_state(state, home)
+        return  # one per run: Studio's Gemini is slow
+
+
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
     """Make today's mythology Short and schedule it on the mythology channel at time_ist (labelled as AI)."""
     config, now = load_config(home), now or datetime.now(UTC)
@@ -2246,6 +2282,7 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 log(f"Bot clips-ready check failed: {e!r}")
         try:
             _myth_step(state, config, now, home, log)
+            _myth_thumb_step(state, config, home, data, log)
         except Exception as e:
             log(f"Mythology step failed: {e!r}")
         if state.get("live"):  # watching a live stream: keep its clips, finish it when it ends

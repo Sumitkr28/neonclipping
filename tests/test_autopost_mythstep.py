@@ -79,3 +79,26 @@ class MythRetry(MythStep):
             last = when if len(self.spawned) > before else last
         self.assertEqual(len(self.spawned), 3)  # first try + retries at 40 and 80 min (10 min was too soon)
         self.assertEqual(st["myth"]["2026-11-24"]["tries"], 3)
+
+
+class MythThumb(unittest.TestCase):
+    def test_uploaded_short_gets_the_best_studio_design_once(self):
+        from PIL import Image
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        calls = []
+
+        def designs(vid, folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            out = [folder / f"{vid}_{n}.png" for n in (1, 2)]
+            for f in out:
+                Image.new("RGB", (768, 1365)).save(f)
+            return out
+        studio = types.SimpleNamespace(gemini_designs=designs, close_chrome=lambda: calls.append("close"))
+        gem = types.SimpleNamespace(choose_image=lambda home, t, imgs, m: 1)
+        yt = types.SimpleNamespace(set_thumbnail=lambda home, vid, img: calls.append((home.name, vid, img.suffix)))
+        state = {"myth": {"2026-11-24": {"status": "uploaded", "video_id": "MV1", "title": "t"}}}
+        for _ in range(2):
+            autopost._myth_thumb_step(state, {"gemini_models": ["m"]}, d, d, lambda m: None, studio=studio, gem=gem, yt=yt)
+        self.assertEqual(calls, [("mythology", "MV1", ".jpg"), "close"])  # set once, on the mythology login
+        self.assertTrue(state["myth"]["2026-11-24"]["thumb"])
+        self.assertEqual(list((d / "studio_thumbs").iterdir()), [])  # downloads removed

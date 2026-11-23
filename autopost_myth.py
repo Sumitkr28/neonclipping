@@ -47,8 +47,10 @@ STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description"
                                "scenes": {"type": "ARRAY", "items": {
                                    "type": "OBJECT", "required": ["video", "narration"],
                                    "properties": {"video": _S, "narration": _S}}}}}
-CLIP_STYLE = ("Vertical 9:16 portrait video. Cinematic, epic, devotional Indian mythology art style, rich colours, "
-              "divine glow, smooth camera. No text, letters, captions or watermarks on screen. No blood or gore.")
+# user's choice (2026-11-24): Gemini makes the voice and the captions INSIDE the clip; nothing is edited later
+CLIP_STYLE = ("Vertical 9:16 portrait video, fast-paced and energetic for YouTube Shorts: quick dynamic camera moves "
+              "(fast push-ins, whip pans, orbiting shots), constant motion, no slow or static moments. Cinematic, epic, "
+              "devotional Indian mythology art style, rich colours, divine glow. No blood or gore, no watermark.")
 
 
 class MythError(Exception):
@@ -62,9 +64,11 @@ class MythError(Exception):
 def _story_prompt(recent: list[str]) -> str:
     return "\n".join([
         "You write one ~30-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
-        "Pick ONE short, authentic, well-known episode from the Puranas, the Ramayana or the Mahabharata (for example "
-        "about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, Bhishma) and "
-        "tell it faithfully to the scriptures: no invented events, no disputed or controversial claims.",
+        "Pick ONE short, authentic but SURPRISING episode or little-known fact from the Puranas, the Ramayana or the "
+        "Mahabharata (about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, "
+        "Bhishma, Karna...) that most viewers have NOT heard and will want to share: a shocking twist, a secret, a "
+        "curse, an unusual boon. Tell it faithfully to the scriptures: no invented events, no disputed or "
+        "controversial claims.",
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
         f"Exactly {SCENES} scenes that tell the episode with a beginning, a peak and an ending.",
@@ -79,10 +83,10 @@ def _story_prompt(recent: list[str]) -> str:
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",
-        "- scenes[].video: English prompt for a 10-second vertical clip: setting, action, camera movement, lighting, "
-        "mood. Name the characters (their look comes from 'characters'). No text on screen, no blood or gore.",
-        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 15-18 words "
-        "(about 9 seconds when spoken slowly).",
+        "- scenes[].video: English prompt for a 10-second vertical clip: setting, fast action, dynamic camera "
+        "movement, lighting, mood. Name the characters (their look comes from 'characters'). No blood or gore.",
+        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 12-16 words, "
+        "punchy, spoken FAST and excited in about 8 seconds (Gemini speaks and captions it inside the clip).",
         "Reply with JSON only."])
 
 
@@ -119,7 +123,40 @@ def write_story(home: Path, models: list[str], recent: list[str], http=None) -> 
 
 
 def clip_prompt(story: dict, scene: dict) -> str:
-    return f"{scene['video']}\nCharacters: {story['characters']}\n{CLIP_STYLE}"
+    """The whole scene for Gemini, voice and captions included (user: nothing is edited after Gemini)."""
+    line = scene["narration"]
+    return (f"{scene['video']}\nCharacters: {story['characters']}\n"
+            f"Audio: a deep, energetic male Hindi narrator speaks this line clearly and quickly, finishing within "
+            f"8 seconds, over epic devotional background music: \"{line}\"\n"
+            f"On-screen text: show exactly this Hindi line as bold white captions with a black outline in the lower "
+            f"third, timed with the voice: \"{line}\". No other text on screen.\n{CLIP_STYLE}")
+
+
+def join(run: Path, clips: list[Path]) -> Path:
+    """final.mp4: the Gemini clips one after another, nothing added (user's choice). Re-encoded only so clips of
+    slightly different formats join cleanly; the size stays the clips' own (vertical)."""
+    inputs = []
+    for c in clips:
+        inputs += ["-i", str(c.resolve())]
+    info = _probe(clips[0])
+    w, h = info.get("width") or 720, info.get("height") or 1280
+    chains = [f"[{n}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+              f"setsar=1,fps=30[v{n}]" for n in range(len(clips))]
+    for n, c in enumerate(clips):  # a silent clip gets silence of its own length, the others keep their sound
+        p = _probe(c)
+        chains.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo[a{n}]" if p["audio"]
+                      else f"aevalsrc=0:c=stereo:s=48000:d={p['duration']:.3f}[a{n}]")
+    pairs = "".join(f"[v{n}][a{n}]" for n in range(len(clips)))
+    maps = ["-map", "[vo]", "-map", "[ao]", "-c:a", "aac", "-b:a", "192k"]
+    graph = ";".join(chains) + f";{pairs}concat=n={len(clips)}:v=1:a=1[vo][ao]"
+    r = None
+    for enc in encoders.h264(cq=18, x264_preset="medium"):
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, *maps, *enc,
+                            "-pix_fmt", "yuv420p", "-movflags", "+faststart", "final.mp4"],
+                           cwd=str(run), capture_output=True, text=True)
+        if r.returncode == 0:
+            return run / "final.mp4"
+    raise MythError(f"ffmpeg could not join the clips: {r.stderr.strip()[-400:]}")
 
 
 # ---------- 2. clips from the Gemini app ----------
@@ -455,15 +492,11 @@ def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None
             story = (story_fn or write_story)(home, models, [h["episode"] for h in history][-RECENT:])
             story_file.write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
         scenes = story["scenes"]
-        voices = [run / f"voice_{n}.wav" for n in range(1, len(scenes) + 1)]
         clips = [run / f"scene_{n}.mp4" for n in range(1, len(scenes) + 1)]
-        for s, v in zip(scenes, voices):  # cheap and quick: before spending video quota
-            if not v.exists():
-                tts_fn(s["narration"], v)
-        for s, c in zip(scenes, clips):
+        for s, c in zip(scenes, clips):  # Gemini speaks and captions each scene itself (user's choice)
             if not c.exists():
                 video_fn(clip_prompt(story, s), c)
-        final = assemble(run, clips, voices, [s["narration"] for s in scenes], hook_of(story["title"]))
+        final = join(run, clips)
     except MythError as e:
         if not e.resume and story_file.exists():
             story_file.replace(run / "story.rejected.json")

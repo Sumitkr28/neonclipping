@@ -186,7 +186,7 @@ class ClipTest(Temp):
             M.make_daily_short(self.home, self.dir, ["m"], story_fn=lambda *a: story, video_fn=limited, tts_fn=tts)
         run = M._pending(self.dir / "myth")
         self.assertTrue((run / "story.json").exists())  # resumed next time, no new story
-        self.assertEqual(len(tts_calls), 3)
+        self.assertEqual(tts_calls, [])  # Gemini speaks inside the clip: no separate voice any more
 
 
 @unittest.skipUnless(FFMPEG, "ffmpeg missing")
@@ -205,9 +205,11 @@ class AssemblyTest(Temp):
 
         r = M.make_daily_short(self.home, self.dir, ["m"], story_fn=lambda *a: story, video_fn=video, tts_fn=tts)
         info = M._probe(r["video"])
-        self.assertEqual((info["width"], info["height"]), (1080, 1920))
-        self.assertTrue(info["audio"])
-        self.assertAlmostEqual(info["duration"], sum(said) + 3 * M.PAD, delta=0.35)
+        self.assertEqual((info["width"], info["height"]), (1080, 1920))  # the clips' own size, nothing added
+        self.assertTrue(info["audio"])  # the silent scene 2 is filled with silence, the others keep their sound
+        self.assertAlmostEqual(info["duration"], 3 * 3.0, delta=0.4)  # the 3 clips joined, untrimmed
+        self.assertEqual(len(made), 3)
+        self.assertTrue(all("On-screen text" in p and "Hindi narrator" in p and "fast-paced" in p for p in made))
         self.assertEqual([p.name for p in r["video"].parent.iterdir()], ["final.mp4"])
         self.assertEqual(r["title"], story["title"])
         self.assertEqual(r["episode"], "Ganesha circles his parents")
