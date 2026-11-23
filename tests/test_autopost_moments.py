@@ -163,3 +163,18 @@ class CreditOnScreen(unittest.TestCase):
             autopost.add_video("https://youtu.be/x", {"jobs": {}}, cfg, neon, info,
                                pick=lambda u, t, c: ([{"start": 0, "end": 30}], [], "en"))
             self.assertEqual(neon.body.get("credit"), want)
+
+
+class DailyCap(IndiaSlot):
+    def test_max_3_a_day_the_hindi_slot_takes_a_place(self):
+        state = {"posts": {}, "youtube_slots": {}, "skipped": {}}
+        config = {"youtube_slots_et": ["12:00", "18:00", "21:00"], "youtube_window_hours": 48, "uploads_per_24h": 9,
+                  "youtube_lang_slots_ist": {"19:00": ["hi"]}, "youtube_max_per_day": 3}
+        clips = [self.clip(f"e{n}", 90 - n) for n in range(6)] + [self.clip("h1", 50, "hi")]
+        got = autopost.plan_youtube(state, config, clips, self.NOW)
+        per = {}
+        for s, c in got:
+            d = s.astimezone(autopost.IST).date()
+            per.setdefault(d, []).append(c.id)
+        self.assertTrue(all(len(v) <= 3 for v in per.values()), per)
+        self.assertIn("h1", [c.id for _, c in got])  # the Hindi clip kept its 7 PM place

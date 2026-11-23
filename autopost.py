@@ -77,6 +77,7 @@ DEFAULT_CONFIG = {
     "gemini_enabled": True,
     "youtube_window_hours": 48,
     "youtube_lang_slots_ist": {},
+    "youtube_max_per_day": 0,  # e.g. 3: at most 3 Shorts per India day (0 = no cap)
     "facebook_enabled": True,  # False: Instagram only, no Facebook Page Reels
     # user's choice: 1 AI mythology Short a day on the mythology channel, public at 7 PM India time
     "mythology": {"enabled": False, "time_ist": "19:00", "prepare_from_ist": "09:00"},
@@ -458,6 +459,19 @@ def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) ->
         if c:  # a language slot with no clip in that language stays empty
             left.remove(c)
             plan.append((s, c))
+    cap = config.get("youtube_max_per_day")
+    if cap:  # user's choice: at most `cap` Shorts per India day; a language slot keeps its place first
+        per: dict = {}
+        for k in state["youtube_slots"]:
+            d = _parse(k).astimezone(IST).date()
+            per[d] = per.get(d, 0) + 1
+        kept = []
+        for slot, c in sorted(plan, key=lambda p: (p[0] not in only, p[0])):
+            d = slot.astimezone(IST).date()
+            if per.get(d, 0) < cap:
+                per[d] = per.get(d, 0) + 1
+                kept.append((slot, c))
+        plan = kept
     return sorted(plan, key=lambda p: p[0])[:room]
 
 
