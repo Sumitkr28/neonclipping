@@ -33,7 +33,7 @@ import autopost_youtube
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("NEONCLIPPING_DATA_DIR", str(ROOT / "data")))
 HOME = DATA / "autopost"
-MYTH_HOME = HOME / "mythology"  # second YouTube login: the mythology channel ("Sumit")
+MYTH_HOME = HOME / "mythology"  # second YouTube login: the mythology channel
 ET = ZoneInfo("America/New_York")
 IST = ZoneInfo("Asia/Kolkata")
 UTC = timezone.utc
@@ -2805,7 +2805,7 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     elif cmd == "connect-youtube":
         print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
         _repush_secrets()
-    elif cmd == "connect-mythology":  # the second channel ("Sumit", mythology) has its own login folder
+    elif cmd == "connect-mythology":  # the second channel (mythology) has its own login folder
         MYTH_HOME.mkdir(parents=True, exist_ok=True)
         shutil.copy(HOME / "client_secret.json", MYTH_HOME / "client_secret.json")
         print(f"Connected the mythology channel: {autopost_youtube.connect(MYTH_HOME)}")
