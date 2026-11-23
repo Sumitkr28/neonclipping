@@ -78,6 +78,7 @@ DEFAULT_CONFIG = {
     "youtube_window_hours": 48,
     "youtube_lang_slots_ist": {},
     "youtube_max_per_day": 0,  # e.g. 3: at most 3 Shorts per India day (0 = no cap)
+    "youtube_drop_first_et": [],  # e.g. ["21:00"]: the US time left empty first when a day is full
     "facebook_enabled": True,  # False: Instagram only, no Facebook Page Reels
     # user's choice: 1 AI mythology Short a day on the mythology channel, public at 7 PM India time
     "mythology": {"enabled": False, "time_ist": "19:00", "prepare_from_ist": "09:00"},
@@ -465,13 +466,18 @@ def plan_youtube(state: dict, config: dict, clips: list[Clip], now: datetime) ->
         for k in state["youtube_slots"]:
             d = _parse(k).astimezone(IST).date()
             per[d] = per.get(d, 0) + 1
+        drop = set(config.get("youtube_drop_first_et") or [])  # user: on a full day, leave these US times empty
         kept = []
-        for slot, c in sorted(plan, key=lambda p: (p[0] not in only, p[0])):
+        for slot, c in sorted(plan, key=lambda p: (p[0] not in only, p[0].astimezone(ET).strftime("%H:%M") in drop, p[0])):
             d = slot.astimezone(IST).date()
             if per.get(d, 0) < cap:
                 per[d] = per.get(d, 0) + 1
                 kept.append((slot, c))
-        plan = kept
+        # best clips still go to the earliest kept slots
+        lang = [(sl, c) for sl, c in kept if sl in only]
+        general = sorted(sl for sl, _ in kept if sl not in only)
+        best = [c for sl, c in sorted(plan, key=lambda p: p[0]) if sl not in only][:len(general)]
+        plan = lang + list(zip(general, best))
     return sorted(plan, key=lambda p: p[0])[:room]
 
 

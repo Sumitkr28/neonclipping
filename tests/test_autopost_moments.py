@@ -178,3 +178,18 @@ class DailyCap(IndiaSlot):
             per.setdefault(d, []).append(c.id)
         self.assertTrue(all(len(v) <= 3 for v in per.values()), per)
         self.assertIn("h1", [c.id for _, c in got])  # the Hindi clip kept its 7 PM place
+
+
+class DropFirst(IndiaSlot):
+    def test_on_a_hindi_day_the_730_am_india_slot_is_left_empty(self):
+        state = {"posts": {}, "youtube_slots": {}, "skipped": {}}
+        config = {"youtube_slots_et": ["12:00", "18:00", "21:00"], "youtube_window_hours": 48, "uploads_per_24h": 99,
+                  "youtube_lang_slots_ist": {"19:00": ["hi"]}, "youtube_max_per_day": 3, "youtube_drop_first_et": ["21:00"]}
+        clips = [self.clip(f"e{n}", 90 - n) for n in range(6)] + [self.clip("h1", 40, "hi"), self.clip("h2", 30, "hi")]
+        got = {autopost._iso(s): c.id for s, c in autopost.plan_youtube(state, config, clips, self.NOW)}
+        # 24 Nov (India): 04:30, 07:30, 19:00 (Hindi), 22:30 -> 3 kept, 07:30 empty
+        day = {k: v for k, v in got.items() if k in ("2026-11-23T23:00:00Z", "2026-11-24T02:00:00Z",
+                                                     "2026-11-24T13:30:00Z", "2026-11-24T17:00:00Z")}
+        self.assertEqual(len(day), 3)
+        self.assertNotIn("2026-11-24T02:00:00Z", day)  # 07:30 IST left empty
+        self.assertIn(day["2026-11-24T13:30:00Z"], ("h1", "h2"))  # the Hindi slot
