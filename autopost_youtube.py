@@ -72,14 +72,14 @@ def upload(home: Path, path: Path, title: str, description: str, publish_at: dat
            tags: list[str], svc=None, category: str = "20", language: str = "en", synthetic: bool = False) -> str:
     """`synthetic`: YouTube's "altered or synthetic content" label, required for realistic AI video."""
     svc = svc or service(home)
-    publish = publish_at.astimezone(timezone.utc).replace(microsecond=0)
     body = {
         "snippet": {"title": title, "description": description, "tags": tags,
                     "categoryId": category, "defaultLanguage": language, "defaultAudioLanguage": language},
-        "status": {"privacyStatus": "private",
-                   "publishAt": publish.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                   "selfDeclaredMadeForKids": False},
+        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
     }
+    if publish_at is not None:  # None: stays private (a sample for the user to check first)
+        body["status"]["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
+                                       .strftime("%Y-%m-%dT%H:%M:%SZ"))
     if synthetic:
         body["status"]["containsSyntheticMedia"] = True
     media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=-1, resumable=True)

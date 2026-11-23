@@ -1822,14 +1822,22 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     """Once a day, from prepare_from_ist, start making the mythology Short in a detached process (the Gemini
     app clips take minutes); `myth` uploads it to the mythology channel for time_ist."""
     m = config.get("mythology") or {}
-    if not m.get("enabled") or state.get("bot_paused") or not (home / "mythology" / "youtube_token.json").exists():
+    sample = m.get("sample") and not m.get("enabled")  # make one private sample for the user to approve
+    if not (m.get("enabled") or sample) or state.get("bot_paused")             or not (home / "mythology" / "youtube_token.json").exists():
         return
+    if sample and any(r.get("status") == "uploaded" for r in (state.get("myth") or {}).values()):
+        return  # the sample is made: waiting for the user's approval
     ist = now.astimezone(IST)
     day = ist.date().isoformat()
     made = state.setdefault("myth", {})
     if ist.strftime("%H:%M") < m.get("prepare_from_ist", "09:00"):
         return
     rec = made.get(day)
+    if rec and rec.get("retry_after"):  # Gemini's daily video limit: wait for its reset, then try again
+        if now < _parse(rec["retry_after"]):
+            return
+        rec = {**rec, "tries": max(0, rec.get("tries", 1) - 1), "at": rec["retry_after"]}
+        rec.pop("retry_after")
     if rec:  # retry a failed (or crashed) day: up to 3 tries, 30 minutes apart (Gemini is often overloaded)
         stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(hours=3)
         if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= 3                 or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
@@ -1875,6 +1883,18 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
         return  # one per run: Studio's Gemini is slow
 
 
+def _limit_reset(error: str, now: datetime) -> datetime | None:
+    """'Gemini video limit: Limit reached · Resets 3:42 AM' -> that time (IST, next occurrence) + 5 min."""
+    m = re.search(r"Resets\s+(\d{1,2}):(\d{2})\s*([AP]M)", error, re.I)
+    if not m:
+        return None
+    h = int(m.group(1)) % 12 + (12 if m.group(3).upper() == "PM" else 0)
+    t = now.astimezone(IST).replace(hour=h, minute=int(m.group(2)), second=0, microsecond=0)
+    if t <= now:
+        t += timedelta(days=1)
+    return t + timedelta(minutes=5)
+
+
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
     """Make today's mythology Short and schedule it on the mythology channel at time_ist (labelled as AI)."""
     config, now = load_config(home), now or datetime.now(UTC)
@@ -1888,20 +1908,29 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
                 __import__("autopost_studio").close_chrome()
             except Exception:
                 pass
-        h, mi = (int(x) for x in (config.get("mythology") or {}).get("time_ist", "19:00").split(":"))
+        m = config.get("mythology") or {}
+        h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
         pub = now.astimezone(IST).replace(hour=h, minute=mi, second=0, microsecond=0)
         if pub - now < timedelta(minutes=30):
             pub += timedelta(days=1)
+        if not m.get("enabled"):  # sample: stays private until the user approves it
+            pub = None
         tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
         desc = out.get("description", "") + ("\n\n" + " ".join("#" + t for t in tags) if tags else "")
         vid = yt.upload(home / "mythology", out["video"], out["title"][:100], desc, pub, tags,
                         category="24", language="hi", synthetic=True)
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
-        status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub)}
-        msg = f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
+        status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else ""}
+        msg = (f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
+               if pub else f"🕉 Mythology SAMPLE (private, only you can see it): {out['title']} https://youtu.be/{vid}"
+                           " Watch it, then tell Claude 'approve mythology' to start daily posts.")
     except Exception as e:
         status = {"status": "failed", "error": f"{e}"[:200], "at": _iso(datetime.now(UTC))}
         msg = f"Mythology Short failed (will retry, up to 3 tries a day): {e}"
+        reset = _limit_reset(str(e), datetime.now(UTC))
+        if reset:
+            status["retry_after"] = _iso(reset)
+            msg = f"Gemini video limit reached: the mythology Short is retried after it resets ({reset.astimezone(IST):%H:%M} IST)."
     finally:
         try:  # user's choice: no browser left open after the task
             __import__("autopost_studio").close_chrome()

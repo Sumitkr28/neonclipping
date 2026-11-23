@@ -192,7 +192,9 @@ STATE = """(() => {
   const dialog = document.querySelector('mat-dialog-container');
   const aspect = btn(/^Aspect ratio/), format = btn(/^Format/) ||
     [...document.querySelectorAll('button')].find(b => (b.innerText || '').trim() === 'Format');
+  const lim = [...document.querySelectorAll('*')].find(e => e.children.length === 0 && /^Limit reached/i.test((e.innerText || '').trim()));
   return {href: location.href, signIn, dialog: dialog ? dialog.innerText.trim().slice(0, 300) : null,
+          limit: lim ? (lim.parentElement || lim).innerText.trim().replace(/\\s+/g, ' ').slice(0, 120) : null,
           box: !!document.querySelector('div[role=textbox]'), videos: !!btn(/^Deselect Videos/),
           aspect: aspect ? aspect.getAttribute('aria-label') : null,
           format: format ? (format.getAttribute('aria-label') || 'Format') : null}; })()"""
@@ -243,6 +245,8 @@ def _ready(page, sleep) -> dict:
         s = page.eval(STATE) or {}
         if "accounts.google.com" in s.get("href", "") or s.get("signIn"):
             raise MythError("the Studio Chrome is signed out of Gemini: open it and sign in again")
+        if s.get("limit"):  # "Limit reached · Resets 3:42 AM": every control is greyed out until then
+            raise MythError(f"Gemini video limit: {s['limit']}")
         if s.get("dialog"):
             if LIMIT_WORDS.search(s["dialog"]):
                 raise MythError(f"Gemini video limit: {s['dialog'][:200]}")

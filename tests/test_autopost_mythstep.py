@@ -102,3 +102,42 @@ class MythThumb(unittest.TestCase):
         self.assertEqual(calls, [("mythology", "MV1", ".jpg"), "close"])  # set once, on the mythology login
         self.assertTrue(state["myth"]["2026-11-24"]["thumb"])
         self.assertEqual(list((d / "studio_thumbs").iterdir()), [])  # downloads removed
+
+
+class MythLimitAndSample(MythStep):
+    def test_limit_reset_time_is_read(self):
+        now = datetime(2026, 11, 23, 19, 50, tzinfo=timezone.utc)  # 01:20 IST
+        self.assertEqual(autopost._iso(autopost._limit_reset("Gemini video limit: Limit reached · Resets 3:42 AM", now)),
+                         "2026-11-23T22:17:00Z")  # 03:47 IST
+        self.assertIsNone(autopost._limit_reset("HTTP 503", now))
+
+    def test_waits_for_the_reset_without_using_a_try(self):
+        t = datetime(2026, 11, 24, 4, 0, tzinfo=timezone.utc)
+        st = {"myth": {"2026-11-24": {"status": "failed", "tries": 3, "started": autopost._iso(t),
+                                      "retry_after": autopost._iso(t + autopost.timedelta(hours=2))}}}
+        self.step(t + autopost.timedelta(hours=1), state=st)
+        self.assertEqual(self.spawned, [])
+        self.step(t + autopost.timedelta(hours=3), state=st)
+        self.assertEqual(self.spawned, [["myth"]])
+
+    def test_sample_mode_makes_one_private_short(self):
+        cfg = {"mythology": {"enabled": False, "sample": True, "prepare_from_ist": "03:50"}}
+        when = datetime(2026, 11, 24, 0, 0, tzinfo=timezone.utc)  # 05:30 IST
+        st = self.step(when, config=cfg)
+        self.assertEqual(self.spawned, [["myth"]])
+        st["myth"]["2026-11-24"].update(status="uploaded")
+        self.step(when + autopost.timedelta(days=1), config=cfg, state=st)
+        self.assertEqual(len(self.spawned), 1)  # waits for the user's approval
+
+    def test_sample_upload_has_no_publish_time(self):
+        (self.home / "config.json").write_text(json.dumps({"mythology": {"enabled": False, "sample": True},
+                                                          "gemini_models": ["m"]}))
+        (self.home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {}}))
+        video = self.home / "final.mp4"
+        video.write_bytes(b"x")
+        up = {}
+        myth = types.SimpleNamespace(make_daily_short=lambda h, d, m: {"video": video, "title": "t", "description": "", "tags": []})
+        yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(pub=pub) or "V")
+        msg = autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt, now=datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc))
+        self.assertIsNone(up["pub"])
+        self.assertIn("SAMPLE (private", msg)
