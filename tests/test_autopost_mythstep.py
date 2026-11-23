@@ -1,0 +1,68 @@
+import json
+import tempfile
+import types
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import autopost
+
+ON = {"mythology": {"enabled": True, "time_ist": "19:00", "prepare_from_ist": "09:00"}}
+
+
+class MythStep(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        (self.home / "mythology").mkdir()
+        (self.home / "mythology" / "youtube_token.json").write_text("{}")
+        self.spawned = []
+
+    def step(self, when, config=ON, state=None):
+        state = state if state is not None else {}
+        autopost._myth_step(state, config, when, self.home, lambda m: None, spawn=self.spawned.append)
+        return state
+
+    def test_starts_once_a_day_from_9_am_india(self):
+        early = datetime(2026, 11, 24, 3, 0, tzinfo=timezone.utc)  # 08:30 IST
+        st = self.step(early)
+        self.assertEqual(self.spawned, [])
+        late = datetime(2026, 11, 24, 4, 0, tzinfo=timezone.utc)  # 09:30 IST
+        self.step(late, state=st)
+        self.step(late, state=st)
+        self.assertEqual(self.spawned, [["myth"]])
+        self.assertEqual(st["myth"]["2026-11-24"]["status"], "making")
+
+    def test_off_or_not_connected_does_nothing(self):
+        when = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
+        self.step(when, config={"mythology": {"enabled": False}})
+        (self.home / "mythology" / "youtube_token.json").unlink()
+        self.step(when)
+        self.assertEqual(self.spawned, [])
+
+    def test_myth_uploads_hindi_ai_labelled_at_7pm_india(self):
+        (self.home / "config.json").write_text(json.dumps({**ON, "gemini_models": ["m"]}))
+        (self.home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {}}))
+        video = self.home / "final.mp4"
+        video.write_bytes(b"x")
+        up = {}
+        myth = types.SimpleNamespace(make_daily_short=lambda home, data, models: {
+            "video": video, "title": "जब शिव ने... Lord Shiva", "description": "कथा", "tags": ["#shiva", "mahadev"]})
+        yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(
+            home=home, pub=pub, tags=tags, desc=desc, **kw) or "VID1")
+        msg = autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt,
+                                 now=datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc))  # 11:30 IST
+        self.assertEqual(up["home"], self.home / "mythology")
+        self.assertEqual((up["language"], up["synthetic"], up["category"]), ("hi", True, "24"))
+        self.assertEqual(autopost._iso(up["pub"]), "2026-11-24T13:30:00Z")  # 19:00 IST
+        self.assertEqual(up["tags"], ["shiva", "mahadev"])
+        self.assertTrue(up["desc"].endswith("#shiva #mahadev"))
+        self.assertFalse(video.exists())  # uploaded: the file is removed from D:
+        self.assertIn("Mythology Short scheduled", msg)
+        st = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["myth"]["2026-11-24"]["video_id"], "VID1")
+
+
+if __name__ == "__main__":
+    unittest.main()

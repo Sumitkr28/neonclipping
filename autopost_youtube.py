@@ -69,16 +69,19 @@ def _reason(err: HttpError) -> str:
 
 
 def upload(home: Path, path: Path, title: str, description: str, publish_at: datetime,
-           tags: list[str], svc=None) -> str:
+           tags: list[str], svc=None, category: str = "20", language: str = "en", synthetic: bool = False) -> str:
+    """`synthetic`: YouTube's "altered or synthetic content" label, required for realistic AI video."""
     svc = svc or service(home)
     publish = publish_at.astimezone(timezone.utc).replace(microsecond=0)
     body = {
         "snippet": {"title": title, "description": description, "tags": tags,
-                    "categoryId": "20", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+                    "categoryId": category, "defaultLanguage": language, "defaultAudioLanguage": language},
         "status": {"privacyStatus": "private",
                    "publishAt": publish.strftime("%Y-%m-%dT%H:%M:%SZ"),
                    "selfDeclaredMadeForKids": False},
     }
+    if synthetic:
+        body["status"]["containsSyntheticMedia"] = True
     media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=-1, resumable=True)
     try:
         req = svc.videos().insert(part="snippet,status", body=body, media_body=media)

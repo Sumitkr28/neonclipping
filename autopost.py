@@ -33,6 +33,7 @@ import autopost_youtube
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("NEONCLIPPING_DATA_DIR", str(ROOT / "data")))
 HOME = DATA / "autopost"
+MYTH_HOME = HOME / "mythology"  # second YouTube login: the mythology channel ("Sumit")
 ET = ZoneInfo("America/New_York")
 IST = ZoneInfo("Asia/Kolkata")
 UTC = timezone.utc
@@ -77,6 +78,8 @@ DEFAULT_CONFIG = {
     "youtube_window_hours": 48,
     "youtube_lang_slots_ist": {},
     "facebook_enabled": True,  # False: Instagram only, no Facebook Page Reels
+    # user's choice: 1 AI mythology Short a day on the mythology channel, public at 7 PM India time
+    "mythology": {"enabled": False, "time_ist": "19:00", "prepare_from_ist": "09:00"},
     "covers": False,  # True: autopost makes covers; "studio" (user's choice): only data/<clip>-cover.jpg images
                       # saved from YouTube Studio's AI suggestions, pushed to YouTube, Instagram and Facebook
     "credit_on_screen": False,  # user's choice (on): "Clip: <creator>" on the video  # user's choice (on): hook text + streamer reaction cover on YouTube, Instagram, Facebook  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
@@ -1815,6 +1818,51 @@ def _clips_ready_events(state: dict, config: dict, data: Path, home: Path, event
               f"{len(clips)} clips ready for {j.get('title') or jid}. Send /approve {jid} to post them.")
 
 
+def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=None) -> None:
+    """Once a day, from prepare_from_ist, start making the mythology Short in a detached process (the Gemini
+    app clips take minutes); `myth` uploads it to the mythology channel for time_ist."""
+    m = config.get("mythology") or {}
+    if not m.get("enabled") or state.get("bot_paused") or not (home / "mythology" / "youtube_token.json").exists():
+        return
+    ist = now.astimezone(IST)
+    day = ist.date().isoformat()
+    made = state.setdefault("myth", {})
+    if day in made or ist.strftime("%H:%M") < m.get("prepare_from_ist", "09:00"):
+        return
+    made[day] = {"status": "making", "started": _iso(now)}
+    (spawn or _spawn)(["myth"])
+    log(f"Mythology Short for {day}: being made")
+
+
+def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
+    """Make today's mythology Short and schedule it on the mythology channel at time_ist (labelled as AI)."""
+    config, now = load_config(home), now or datetime.now(UTC)
+    day = now.astimezone(IST).date().isoformat()
+    try:
+        myth = myth or __import__("autopost_myth")
+        out = myth.make_daily_short(home, data, config["gemini_models"])
+        h, mi = (int(x) for x in (config.get("mythology") or {}).get("time_ist", "19:00").split(":"))
+        pub = now.astimezone(IST).replace(hour=h, minute=mi, second=0, microsecond=0)
+        if pub - now < timedelta(minutes=30):
+            pub += timedelta(days=1)
+        tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
+        desc = out.get("description", "") + ("\n\n" + " ".join("#" + t for t in tags) if tags else "")
+        vid = yt.upload(home / "mythology", out["video"], out["title"][:100], desc, pub, tags,
+                        category="24", language="hi", synthetic=True)
+        Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
+        status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub)}
+        msg = f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
+    except Exception as e:
+        status = {"status": "failed", "error": f"{e}"[:200]}
+        msg = f"Mythology Short failed today: {e}"
+
+    def record(s, c):
+        s.setdefault("myth", {})[day] = status
+        s.setdefault("bot_events", []).append({"kind": "myth", "text": msg})
+    _mutate_state(home, record)
+    return msg
+
+
 def _spawn_add(url: str, campaign: str) -> None:
     _spawn(["add", url] + (["--campaign", campaign] if campaign else []))
 
@@ -2177,6 +2225,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 _clips_ready_events(state, config, data, home, events)
             except Exception as e:
                 log(f"Bot clips-ready check failed: {e!r}")
+        try:
+            _myth_step(state, config, now, home, log)
+        except Exception as e:
+            log(f"Mythology step failed: {e!r}")
         if state.get("live"):  # watching a live stream: keep its clips, finish it when it ends
             try:
                 import autopost_live
@@ -2597,7 +2649,8 @@ TASK_SETTINGS_PS = (
 
 def install_task_commands(root: Path = ROOT) -> list[list[str]]:
     py, script = root / ".venv" / "Scripts" / "pythonw.exe", root / "autopost.py"
-    return [["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "15",
+    # every 5 minutes: Telegram commands such as /live must start soon (a run with nothing to do is quick)
+    return [["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "5",
              "/TN", TASK_NAME, "/TR", f'"{py}" "{script}" run'],
             # a laptop must keep posting on battery and catch up after sleep
             ["powershell", "-NoProfile", "-Command", TASK_SETTINGS_PS]]
@@ -2622,6 +2675,7 @@ HELP = """usage: autopost.py <command>
   status                  jobs, schedule, Instagram queue, problems
   keep-list               clip files that must not be deleted
   connect-youtube         sign in to YouTube (needs data/autopost/client_secret.json)
+  connect-mythology       sign in the mythology channel (a second YouTube login)
   connect-instagram <token>
                           token = long-lived Facebook user access token from Graph API
                           Explorer, extended in the Access Token Debugger. Grant: pages_show_list,
@@ -2632,8 +2686,8 @@ HELP = """usage: autopost.py <command>
   resume-youtube          resume after a YouTube lock is cleared
   install-task            run every 15 minutes with Task Scheduler"""
 
-ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1, "live": 1, "livestop": 0,
-        "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0,
+ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1, "live": 1, "livestop": 0, "myth": 0,
+        "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0, "connect-mythology": 0,
         "install-task": 0, "connect-telegram": 0}
 
 
@@ -2647,6 +2701,9 @@ def _repush_secrets() -> None:
 
 
 def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
+    if cmd == "myth":
+        print(_cmd_myth())
+        return 0
     if cmd in ("live", "livestop"):
         import autopost_live
         config = load_config(HOME)
@@ -2692,6 +2749,10 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     elif cmd == "connect-youtube":
         print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
         _repush_secrets()
+    elif cmd == "connect-mythology":  # the second channel ("Sumit", mythology) has its own login folder
+        MYTH_HOME.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HOME / "client_secret.json", MYTH_HOME / "client_secret.json")
+        print(f"Connected the mythology channel: {autopost_youtube.connect(MYTH_HOME)}")
     elif cmd == "connect-instagram":
         print(f"Connected to Instagram account: {autopost_instagram.connect(HOME, args[0])}")
         _repush_secrets()
