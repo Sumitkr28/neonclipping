@@ -230,3 +230,12 @@ test("test_views_wording_and_facebook_hidden_when_off", async () => {
   await put(e, "snapshot", { posts: [] });
   assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /Facebook: 0 views/);
 });
+
+test("test_live_commands_queue_for_the_laptop", async () => {
+  const e = mkEnv();
+  assert.match(await dispatch(e, "live", "", NOW), /Usage: \/live/);
+  assert.match(await dispatch(e, "live", "https://www.twitch.tv/kaicenat", NOW), /queued/);
+  await dispatch(e, "livenow", "", NOW); await dispatch(e, "livestop", "", NOW);
+  assert.deepEqual((await get(e, "commands")).map((c) => [c.cmd, c.args]),
+    [["live", ["https://www.twitch.tv/kaicenat"]], ["livenow", []], ["livestop", []]]);
+});

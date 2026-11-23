@@ -750,6 +750,18 @@ class Neon:
     def make(self, body: dict) -> str:
         return self._req("POST", "/make", body)["job"]
 
+    def live_start(self, body: dict) -> str:
+        return self._req("POST", "/live/start", body)["live"]
+
+    def live(self, lid: str) -> dict:
+        return self._req("GET", f"/live/{lid}")
+
+    def live_stop(self, lid: str) -> None:
+        self._req("POST", f"/live/{lid}/stop", {})
+
+    def live_clip_now(self, lid: str, seconds: int = 30) -> None:
+        self._req("POST", f"/live/{lid}/clip-now", {"seconds": seconds})
+
     def import_words(self, source_id: str, words: list[dict]) -> None:
         """English captions for a downloaded source: /make reads them when given that source's id."""
         self._req("POST", "/transcripts/import", {"id": source_id, "language": "en", "words": words}, timeout=120)
@@ -1804,9 +1816,12 @@ def _clips_ready_events(state: dict, config: dict, data: Path, home: Path, event
 
 
 def _spawn_add(url: str, campaign: str) -> None:
-    argv = [sys.executable, str(ROOT / "autopost.py"), "add", url]
-    if campaign:
-        argv += ["--campaign", campaign]
+    _spawn(["add", url] + (["--campaign", campaign] if campaign else []))
+
+
+def _spawn(args: list[str]) -> None:
+    """Run `autopost.py <args>` detached: slow work (downloads, live start) never blocks a posting run."""
+    argv = [sys.executable, str(ROOT / "autopost.py"), *args]
     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: outlives this run
     flags = {"creationflags": 0x00000008 | 0x00000200 | 0x08000000} if os.name == "nt" else {}
     subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1910,6 +1925,23 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
                 return True, "That does not look like a video link."
             _spawn_add(args[0], args[1].strip() if len(args) > 1 else "")
             return True, "Started: downloading and making clips. I will message you when they are ready."
+        if cmd == "live":
+            if not args or not re.match(r"^https?://", args[0]):
+                return True, "That does not look like a live stream link."
+            if (state.get("live") or {}).get("id"):
+                return True, "Already watching a live stream: /livestop it first."
+            _spawn(["live", args[0]])
+            return True, "🔴 Starting: finding the webcam, then watching and clipping every big moment."
+        if cmd == "livenow":
+            if not (state.get("live") or {}).get("id"):
+                return True, "No live stream is being watched."
+            Neon(config).live_clip_now(state["live"]["id"], 30)
+            return True, "✂️ Clipping the last 30 seconds."
+        if cmd == "livestop":
+            if not (state.get("live") or {}).get("id"):
+                return True, "No live stream is being watched."
+            _spawn(["livestop"])
+            return True, "⏹ Stopping: the moment clips are kept and the whole recording becomes clips too."
         if cmd == "approve":
             approve(args[0], state, config, home)
             return True, f"Approved {args[0]}. Its clips will post automatically."
@@ -2145,6 +2177,12 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 _clips_ready_events(state, config, data, home, events)
             except Exception as e:
                 log(f"Bot clips-ready check failed: {e!r}")
+        if state.get("live"):  # watching a live stream: keep its clips, finish it when it ends
+            try:
+                import autopost_live
+                log(autopost_live.step(state, config, Neon(config, data), data, log))
+            except Exception as e:
+                log(f"Live step failed: {e!r}")
         clips, skipped = candidates(state, config, data, home)
         # "below min score" is recomputed every run, so lowering min_score brings clips back
         skipped = {k: v for k, v in skipped.items() if v != "below min score"}
@@ -2574,6 +2612,8 @@ def _cmd_install_task() -> int:
 
 HELP = """usage: autopost.py <command>
   add <url> [--campaign NAME]
+  live <url>              watch a live stream and clip its big moments
+  livestop                stop watching; the whole recording becomes clips too
                           download a video, make clips, schedule them
   adopt <job>             take over a clip job you already made by hand
   preview <job>           show what would post, and when
@@ -2592,7 +2632,7 @@ HELP = """usage: autopost.py <command>
   resume-youtube          resume after a YouTube lock is cleared
   install-task            run every 15 minutes with Task Scheduler"""
 
-ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1,
+ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1, "live": 1, "livestop": 0,
         "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0,
         "install-task": 0, "connect-telegram": 0}
 
@@ -2607,6 +2647,27 @@ def _repush_secrets() -> None:
 
 
 def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
+    if cmd in ("live", "livestop"):
+        import autopost_live
+        config = load_config(HOME)
+        try:
+            if cmd == "live":
+                lid = [None]
+                _mutate_state(HOME, lambda s, c: lid.__setitem__(0, autopost_live.start(args[0], s, c, Neon(c), DATA,
+                                                                                      info=source_info)))
+                msg = f"🔴 Watching {args[0]}: every big moment becomes a clip. /livenow to clip now, /livestop to finish."
+            else:
+                out = [""]
+                _mutate_state(HOME, lambda s, c: out.__setitem__(0, autopost_live.step(s, c, Neon(c), DATA, print, stop=True)))
+                msg = out[0]
+        except Exception as e:
+            msg = f"Live failed: {e}"
+        print(msg)
+        try:
+            _mutate_state(HOME, lambda s, c: s.setdefault("bot_events", []).append({"kind": "live", "text": msg}))
+        except Exception:
+            pass
+        return 0
     if cmd == "add":
         _cmd_add(args[0], campaign)
     elif cmd == "adopt":

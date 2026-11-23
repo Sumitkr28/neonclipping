@@ -9,6 +9,9 @@ const HELP = `🤖 SnipX bot
 /pause - hold all posting
 /resume - restore posting
 /add <url> [campaign] - queue a video
+/live <url> - watch a live stream and clip its big moments
+/livenow - clip the last 30 seconds
+/livestop - stop watching; the whole recording becomes clips too
 /approve <job> - approve a job
 /skip <clip id> - skip a clip (id from /queue or /clips <job>)
 /top /report /earnings /views /clips /trending /ask <question>`;
@@ -163,6 +166,11 @@ export async function dispatch(env, name, args, now, deps = { youtube: youtubeMo
     case "add":
       if (!/^https?:\/\/\S+$/.test(words[0] || "")) return "Usage: /add <url> [campaign words]";
       return enqueue(env, "add", words.length > 1 ? [words[0], words.slice(1).join(" ")] : [words[0]]);
+    case "live":
+      if (!/^https?:\/\/\S+$/.test(words[0] || "")) return "Usage: /live <live stream link>";
+      return enqueue(env, "live", [words[0]]);
+    case "livenow": return enqueue(env, "livenow", []);
+    case "livestop": return enqueue(env, "livestop", []);
     case "approve":
       if (!words[0]) return "Usage: /approve <job>";
       return enqueue(env, "approve", [words[0]]);
