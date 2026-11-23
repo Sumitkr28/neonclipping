@@ -76,5 +76,31 @@ class Covers(unittest.TestCase):
                                                    lambda m: None, make=self.make), "")
 
 
+    def test_cover_uses_geminis_short_label_when_there_is_one(self):
+        self.state["titles"] = {"c1": {"title": "Boat chase in GTA 6", "thumb": "BOAT CHASE"}}
+        self.run_covers()
+        self.assertEqual(self.made, ["BOAT CHASE"])
+
+
+class CoverLabel(unittest.TestCase):
+    def test_label_is_1_to_3_clean_words_or_empty(self):
+        self.assertEqual(autopost.cover_label("Boat chase"), "BOAT CHASE")
+        self.assertEqual(autopost.cover_label("MACHINE GUNS?!"), "MACHINE GUNS?!")
+        self.assertEqual(autopost.cover_label("😱 too real"), "TOO REAL")
+        self.assertEqual(autopost.cover_label("a very long label here"), "")
+        self.assertEqual(autopost.cover_label(None), "")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class StudioOnly(Covers):
+    def test_studio_mode_never_makes_covers_and_uses_a_saved_image(self):
+        self.config["covers"] = "studio"
+        self.run_covers()
+        self.assertEqual((self.made, self.calls), ([], []))  # nothing saved yet: no cover anywhere
+        (self.data / "c1-cover.jpg").write_bytes(b"studio jpeg")
+        self.run_covers()
+        self.assertEqual(self.made, [])
+        self.assertEqual(self.calls, [("yt", "Y1", "c1-cover.jpg"), ("fb", "F1", "c1-cover.jpg")])

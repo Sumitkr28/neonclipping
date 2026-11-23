@@ -11,7 +11,7 @@ REQUEST_TIMEOUT = 45
 _STR = {"type": "STRING"}
 RESPONSE_SCHEMA = {"type": "OBJECT", "required": ["clips"], "properties": {"clips": {
     "type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "title", "hook"],
-                               "properties": {"id": _STR, "title": _STR, "hook": _STR, "description": _STR,
+                               "properties": {"id": _STR, "title": _STR, "hook": _STR, "description": _STR, "thumb": _STR,
                                               "extra_hashtags": {"type": "ARRAY", "items": _STR}}}}}}
 FALL_THROUGH_CODES = {404, 429, 500, 503}  # 404: retired model id
 FALL_THROUGH_STATUS = {"UNAVAILABLE", "RESOURCE_EXHAUSTED"}
@@ -57,10 +57,12 @@ def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
         "start the same way.",
         "- hook: line 1 of the description, max 90 chars, one real detail from the clip.",
         "- description: line 2, one line, max 150 chars, a short call to action with a question.",
+        "- thumb: the cover label, 1-3 WORDS in caps: the single most clickable thing in the clip (an object, "
+        "place, stunt or reaction), true to the clip; ?! allowed; no emoji, no 'GTA 6' (the cover already says it).",
         "- extra_hashtags: exactly 2, chosen ONLY from this proven list: " + " ".join(f"#{t}" for t in pool),
         "- Use only facts from that clip's transcript. Never invent anything.",
         "- Never use generic bait. Never use any of these: " + "; ".join(f'"{b}"' for b in banned),
-        'Reply with JSON only: {"clips":[{"id":"...","title":"...","hook":"...","description":"...",'
+        'Reply with JSON only: {"clips":[{"id":"...","title":"...","hook":"...","description":"...","thumb":"...",'
         '"extra_hashtags":["tag","tag"]}]}, one entry per clip id.',
     ])
 
@@ -118,7 +120,7 @@ def _titles(clips) -> dict:
     for c in clips:
         tags = c.get("extra_hashtags")
         out[str(c["id"])] = {"title": str(c["title"]), "hook": str(c["hook"]),
-                             "description": str(c.get("description") or ""),
+                             "description": str(c.get("description") or ""), "thumb": str(c.get("thumb") or ""),
                              "extra_hashtags": [str(t) for t in tags] if isinstance(tags, list) else []}
     return out
 
@@ -168,7 +170,10 @@ def pick_moments(home: Path, video_title: str, transcript: str, count: int, min_
         "end just after the payoff.",
         "Moments must not overlap; spread them across the whole video.",
         "Skip intros, outros, subscribe or sponsor requests, menus, loading screens and long quiet driving.",
-        "title: short English title, max 45 chars. hook: the first words viewers see on screen, English, max 8 words.",
+        "The very first second must already show action or a reaction: 77% of viewers swipe away a slow start.",
+        "title: short English title, max 45 chars. hook: the on-screen opening line, English, max 6 words: a curiosity "
+        "hook about THIS moment that makes people stay to see the payoff (tease it, don't spoil it), true to the clip, "
+        "never generic and never a lie.",
         "Use only times that appear in the transcript. Never invent times.",
         'Reply with JSON only: {"moments":[{"start":"HH:MM:SS","end":"HH:MM:SS","title":"...","hook":"..."}]}',
         "TRANSCRIPT:", transcript])

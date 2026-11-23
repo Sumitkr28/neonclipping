@@ -2,7 +2,7 @@
 
 Candidate moments are the loudest audio peaks (shouts, laughs) plus a few evenly spaced frames;
 each is scored on webcam-face sharpness, gameplay sharpness/colour and loudness, and the winner is
-saved as a 1080x1920 JPEG with a mild punch-up plus a small hook label on the webcam/gameplay seam and a pink "GTA 6" tag. Needs only Pillow and
+saved as a 1080x1920 JPEG with a mild punch-up plus a big slanted yellow hook label over the gameplay and a pink "GTA 6" tag. Needs only Pillow and
 ffmpeg/ffprobe on PATH; every failure surfaces as CoverError.
 """
 import array
@@ -136,22 +136,29 @@ def _choose(video, work):
 # ---------------------------------------------------------------- label
 ARTICLES = {"a", "an", "the"}
 MINOR = {"of", "to", "on", "at", "and", "is", "are", "have", "has", "with", "for", "from", "in"}
-FONTS = [r"C:\Windows\Fonts\impact.ttf", r"C:\Windows\Fontsrialbd.ttf",
+FONTS = ["C:/Windows/Fonts/impact.ttf", "C:/Windows/Fonts/arialbd.ttf",
          "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+YELLOW = (255, 230, 0)
 TAG_Y = 1840  # bottom edge, under the faces (like top GTA 6 Shorts covers)
 PINK = (255, 45, 155)
 
 
-def clean_hook(text):
-    """Post title -> short uppercase hook ('' if nothing is left). Emoji, #tags, 'POV:', 'GTA 6' dropped."""
+def _words(text):
+    """Title/label -> uppercase word list: emoji, #tags, leading 'POV:' and 'GTA 6' dropped; '?' and '!' kept."""
     t = re.sub(r"#\w+", " ", text or "")
-    t = re.sub(r"[^\w\s:'\-]", " ", t)  # emoji / symbols
+    t = re.sub(r"[^\w\s:'\-?!]", " ", t)  # emoji / symbols
     t = re.sub(r"^\s*POV\s*:?", " ", t, flags=re.I)
     t = re.sub(r"\b(?:(?:in|at)\s+)?GTA\s*6\b", " ", t, flags=re.I)
     words = [w.strip(":") for w in t.upper().split()]
     words = [w for w in words if w]
     while words and words[-1] in ("IN", "AT"):
         words.pop()
+    return words
+
+
+def clean_hook(text):
+    """Post title -> short uppercase hook ('' if nothing is left)."""
+    words = _words(text)
     if len(" ".join(words)) > 24:
         words = [w for w in words if w.lower() not in ARTICLES] or words
     if len(" ".join(words)) > 28:
@@ -159,6 +166,16 @@ def clean_hook(text):
     while len(words) > 1 and len(" ".join(words)) > 28:
         words.pop()
     return " ".join(words)
+
+
+def label_text(text, limit=3):
+    """Cover label: a 1-3 word label stays as is; a longer title keeps its last `limit` important words."""
+    words = _words(text)
+    if len(words) > limit:
+        words = [w for w in words if w.lower() not in ARTICLES] or words
+    if len(words) > limit:
+        words = [w for w in words if w.lower() not in MINOR] or words
+    return " ".join(words[-limit:])
 
 
 def _font(size):
@@ -189,36 +206,64 @@ def _caption_rows(im):
     return (1030 + rows[0] * 2, 1030 + rows[-1] * 2) if len(rows) >= 5 else None
 
 
+def _label_layer(lines):
+    """Big slanted Impact label (yellow, last word white, thick black stroke + hard shadow) as an RGBA layer."""
+    f100 = _font(100)
+    size = int(min(190, 0.82 * W / max(f100.getlength(l) for l in lines) * 100))
+    f, lh, sw = _font(size), int(size * 1.08), max(8, size * 7 // 100)
+    pad = 120
+    lw = int(max(f.getlength(l) for l in lines)) + 2 * pad
+    lay = Image.new("RGBA", (lw, lh * len(lines) + 2 * pad), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    n_words = sum(len(l.split()) for l in lines)
+    wi = 0
+    for i, line in enumerate(lines):
+        sp = f.getlength(" ")
+        ws = line.split()
+        x = (lw - (sum(f.getlength(w) for w in ws) + sp * (len(ws) - 1))) / 2
+        y = pad + i * lh + int(size * 0.88)
+        for w in ws:
+            d.text((x + size // 16, y + size // 14), w, font=f, anchor="ls", fill="black", stroke_width=sw, stroke_fill="black")
+            x += f.getlength(w) + sp
+    for i, line in enumerate(lines):
+        ws = line.split()
+        x = (lw - (sum(f.getlength(w) for w in ws) + sp * (len(ws) - 1))) / 2
+        y = pad + i * lh + int(size * 0.88)
+        for w in ws:
+            wi += 1
+            col = "white" if n_words > 1 and wi == n_words else YELLOW
+            d.text((x, y), w, font=f, anchor="ls", fill=col, stroke_width=sw, stroke_fill="black")
+            x += f.getlength(w) + sp
+    k, cy = 0.21, lay.height / 2  # ~12 deg slant (top leans right)
+    return lay.transform(lay.size, Image.AFFINE, (1, k, -k * cy, 0, 1, 0), resample=Image.BICUBIC)
+
+
 def _label(im, hook, cam_y):
-    d = ImageDraw.Draw(im)
     if hook:
         words = hook.split()
         f100 = _font(100)
-        one = f100.getlength(hook)
-        size = min(80, 0.65 * W / one * 100)
-        lines = [hook]
-        if size < 46 and len(words) > 1:  # too wide for one small line: 2 balanced lines
-            best = min(range(1, len(words)), key=lambda k: max(f100.getlength(" ".join(words[:k])),
-                                                              f100.getlength(" ".join(words[k:]))))
-            lines = [" ".join(words[:best]), " ".join(words[best:])]
-            size = min(70, 0.65 * W / max(f100.getlength(l) for l in lines) * 100)
-        size = int(size)
-        f, lh, sw = _font(size), int(size * 1.1), max(5, size // 10)
-        bh = lh * len(lines)
-        yc = cam_y if cam_y else 1150
+        best = None
+        for k in (1, 2):  # fewest lines wins ties; bigger text wins otherwise
+            for cut in ([len(words)] if k == 1 else range(1, len(words))):
+                lines = [" ".join(words[:cut])] + ([" ".join(words[cut:])] if k == 2 else [])
+                size = min(190, 0.82 * W / max(f100.getlength(l) for l in lines) * 100)
+                if best is None or size > best[0] + 1e-6:
+                    best = (size, lines)
+        lay = _label_layer(best[1])
+        bh = lay.height - 240  # visible text block height
         cap = _caption_rows(im)
-        if cap:  # keep clear of the clip's own caption: sit on the seam / webcam top
-            yc = max(yc, cap[1] + 26 + bh // 2)
+        if cam_y:
+            yc = 800
+            limit = (cap[0] - 24) if cap else cam_y - 30
         else:
-            bw = int(max(f.getlength(l) for l in lines))
-            box = (max(0, (W - bw) // 2), yc - bh // 2, min(W, (W + bw) // 2), yc + bh // 2)
-            if _skin_frac(im, box) > 0.10:  # would cover a face: nudge up into the gameplay
-                yc -= int(bh * 0.7)
-        top = yc - bh // 2
-        for i, l in enumerate(lines):
-            x, y = W / 2, top + i * lh + int(size * 0.88)
-            d.text((x + 3, y + 6), l, font=f, anchor="ms", fill="black", stroke_width=sw, stroke_fill="black")
-            d.text((x, y), l, font=f, anchor="ms", fill="white", stroke_width=sw, stroke_fill="black")
+            yc = 1000
+            limit = (cap[0] - 24) if cap else H
+        yc = min(yc, limit - bh // 2)
+        box = (max(0, (W - lay.width) // 2), yc - bh // 2, min(W, (W + lay.width) // 2), yc + bh // 2)
+        if cam_y and _skin_frac(im, box) > 0.10:  # would cover a face: nudge up
+            yc -= int(bh * 0.4)
+        im.paste(lay, ((W - lay.width) // 2, yc - lay.height // 2), lay)
+    d = ImageDraw.Draw(im)
     f = _font(70)
     d.text((W / 2 + 3, TAG_Y + 5), "GTA 6", font=f, anchor="mm", fill="black", stroke_width=8, stroke_fill="black")
     d.text((W / 2, TAG_Y), "GTA 6", font=f, anchor="mm", fill=PINK, stroke_width=8, stroke_fill=(20, 0, 20))
@@ -250,7 +295,7 @@ def make_cover(video_path: Path, text: str, out_path: Path) -> Path:
         _, im, cam_y = _choose(video_path, work)
         im = ImageEnhance.Contrast(ImageEnhance.Color(im).enhance(1.1)).enhance(1.1)
         im = im.filter(ImageFilter.UnsharpMask(radius=1.5, percent=40, threshold=2))
-        _label(im, clean_hook(text), cam_y)
+        _label(im, label_text(text), cam_y)
         for q in (90, 80, 70):
             im.save(out_path, "JPEG", quality=q)
             if out_path.stat().st_size < 1_900_000:

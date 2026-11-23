@@ -69,7 +69,7 @@ class WriteTitlesTests(GeminiBase):
         out, model = G.write_titles(self.home, "Vid", [("a", "x" * 3000)], G.MODELS_DEFAULT, http,
                                     banned=["Epic gaming moment"])
         self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H", "description": "",
-                                               "extra_hashtags": []}}, "gemini-4-hydrogen"))
+                                               "thumb": "", "extra_hashtags": []}}, "gemini-4-hydrogen"))
         req = http.reqs[0]
         self.assertTrue(req.full_url.endswith("/models/gemini-4-hydrogen:generateContent"))
         self.assertEqual(req.get_header("X-goog-api-key"), "SECRETKEY")
@@ -97,7 +97,7 @@ class WriteTitlesTests(GeminiBase):
         bare = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(items)}]}}]}).encode()
         out, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(bare))
         self.assertEqual((out, model), ({"a": {"title": "T", "hook": "H", "description": "",
-                                               "extra_hashtags": []}}, "gemini-4-hydrogen"))
+                                               "thumb": "", "extra_hashtags": []}}, "gemini-4-hydrogen"))
         junk = json.dumps({"candidates": [{"content": {"parts": [{"text": "[1, 2]"}]}}]}).encode()
         _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(junk, bare))
         self.assertEqual(model, "gemini-3.8-flash")
@@ -153,7 +153,7 @@ class EnsureTitlesTests(GeminiBase):
         t = self.state["titles"]
         self.assertEqual(t["a"], {"title": "GTA 6 He jumps off!", "hook": "Watch this",
                                   "model": "gemini-4-hydrogen", "description": "Would you? Tell me below",
-                                  "tags": ["gtavi", "funny"]})
+                                  "tags": ["gtavi", "funny"], "thumb": ""})
         self.assertIn("invalid", t["b"])
         self.assertIn("invalid", t["c"])
         self.assertEqual(len(http.reqs), 1)
@@ -161,14 +161,14 @@ class EnsureTitlesTests(GeminiBase):
         prompt = json.loads(http.reqs[0].data)["contents"][0]["parts"][0]["text"]
         self.assertIn("oh no he jumped", prompt)
 
-    def test_duplicate_title_and_missing_result_invalid(self):
+    def test_duplicate_title_invalid_and_missing_result_retried(self):
         self.state["posts"]["old"] = {"title": "GTA 6 Same Title"}
         self.ensure(FakeHttp(reply([{"id": "a", "title": "GTA 6 same title", "hook": "h"},
                                     {"id": "b", "title": "Fresh", "hook": "h", "description": "d?"}])))
         t = self.state["titles"]
         self.assertIn("invalid", t["a"])
         self.assertIn("title", t["b"])
-        self.assertIn("invalid", t["c"])
+        self.assertNotIn("c", t)  # left out by Gemini: asked again next run, never skipped for it
 
     def test_failure_sets_retry_and_is_respected(self):
         http = FakeHttp(http_error(503, "UNAVAILABLE"))

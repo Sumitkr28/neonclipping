@@ -17,3 +17,17 @@ class HookHeadings(unittest.TestCase):
         for duration in (0,1,61,float('nan')):
             with self.assertRaises(ValueError):hooks.settings({'hook_duration':duration})
 if __name__=='__main__':unittest.main()
+
+
+class PopHook(unittest.TestCase):
+    def test_pop_style_is_one_big_outlined_line_without_a_box(self):
+        ev = hooks.events(['WAIT FOR IT'], 1080, 1920, 300, 1.0, {'hook_style': 'pop', 'hook_duration': 3})
+        self.assertEqual(len(ev), 1)  # no background box layer
+        self.assertIn('fs96', ev[0]); self.assertIn('bord9', ev[0]); self.assertIn('0:00:03', ev[0])
+        with self.assertRaises(ValueError):
+            hooks.settings({'hook_style': 'wobble'})
+
+    def test_pop_hook_starts_below_the_credit_line(self):
+        ev = hooks.events(['WAIT'], 1080, 1920, 120, 1.0, {'hook_style': 'pop', 'credit': 'Clip: X'})[0]
+        self.assertIn('pos(540,326)', ev)  # 17% of 1920, under the credit at 13.5%
+

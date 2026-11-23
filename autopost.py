@@ -76,7 +76,9 @@ DEFAULT_CONFIG = {
     "gemini_enabled": True,
     "youtube_window_hours": 48,
     "youtube_lang_slots_ist": {},
-    "covers": False,  # user's choice (on): hook text + streamer reaction cover on YouTube, Instagram, Facebook  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
+    "covers": False,  # True: autopost makes covers; "studio" (user's choice): only data/<clip>-cover.jpg images
+                      # saved from YouTube Studio's AI suggestions, pushed to YouTube, Instagram and Facebook
+    "credit_on_screen": False,  # user's choice (on): "Clip: <creator>" on the video  # user's choice (on): hook text + streamer reaction cover on YouTube, Instagram, Facebook  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
     "uploads_per_24h": 6,
     "instagram_prepare_hours": 20,
     "campaigns": [],
@@ -835,7 +837,7 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
         transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in aiparts.transcript_lines(words))
         raw = gem.pick_moments(home, title, transcript, m["count"], m["min_len"], m["max_len"], models, spoken=lang)
         rank = {aiparts.parse_time(r.get("start")): n for n, r in enumerate(raw)}
-        moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=15, max_len=m["max_len"] + 15)
+        moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=12, max_len=m["max_len"] + 5)
         if not moments:
             raise autopost_gemini.GeminiError("Gemini picked no usable moments")
         moments.sort(key=lambda mo: rank.get(mo["start"], len(raw)))
@@ -924,6 +926,8 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
             neon.import_words(j["id"], english)
         del body["url"]
         body.update(moments=moments, id=j["id"], language="en")  # the language the captions were imported under
+    if config.get("credit_on_screen") and details[1]:  # credited, edited clip, not a bare re-upload
+        body["credit"] = f"Clip: {details[1]}"[:46]
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
     if picked and picked[2]:
@@ -1093,7 +1097,10 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
         taken.discard("")
         for c in todo:
             r = got.get(c.id)
-            r = _check_title(r["title"], r["hook"], taken, config["topic"]) if r else "Gemini returned nothing for this clip"
+            if not r:  # Gemini left this clip out of its answer: ask again on the next run, never skip for it
+                lines.append(f"Gemini returned nothing for {c.id}: retrying on the next run")
+                continue
+            r = _check_title(r["title"], r["hook"], taken, config["topic"])
             if isinstance(r, str):
                 titles[c.id] = {"invalid": r}
                 lines.append(f"Gemini title rejected for {c.id}: {r}")
@@ -1103,7 +1110,7 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
             else:
                 g = got[c.id]
                 titles[c.id] = {"title": r[0], "hook": r[1], "model": model, "description": desc,
-                                "tags": _picks(g.get("extra_hashtags"), pool)}
+                                "tags": _picks(g.get("extra_hashtags"), pool), "thumb": cover_label(g.get("thumb"))}
                 taken.add(norm_title(r[0]))
                 lines.append(f"Gemini ({model}) titled {c.id}: {r[0]}")
     return lines
@@ -1408,31 +1415,42 @@ def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None
             log(f"Facebook: {cid} waits, no free slot far enough ahead")
 
 
-def _cover_file(cid: str, post: dict, data: Path, log, make=None) -> Path | None:
+def cover_label(text) -> str:
+    """Gemini's 1-3 word cover label, cleaned; "" when unusable (the cover then derives one from the title)."""
+    words = re.sub(r"[^A-Za-z0-9?!'$ -]", " ", str(text or "")).upper().split()
+    return " ".join(words) if 1 <= len(words) <= 3 and len(" ".join(words)) <= 24 else ""
+
+
+def _cover_text(state: dict, cid: str, post: dict) -> str:
+    return (state.get("titles", {}).get(cid) or {}).get("thumb") or post.get("title") or ""
+
+
+def _cover_file(cid: str, post: dict, data: Path, log, make=None, text: str | None = None) -> Path | None:
     """data/<clip>-cover.jpg, made once from the clip and its title; None when it cannot be made
     (then the post keeps the platform's default frame; a clip that failed once is not retried)."""
     out = data / f"{cid}-cover.jpg"
     if out.exists():
         return out
-    if post.get("cover_error"):
+    if post.get("cover_error") or make is False:  # False: only a provided image (user's choice: YouTube Studio's AI)
         return None
     try:
         if make is None:
             import autopost_cover
             make = autopost_cover.make_cover
-        return make(data / f"{cid}.mp4", post.get("title") or "", out)
+        return make(data / f"{cid}.mp4", text if text is not None else (post.get("title") or ""), out)
     except Exception as e:
         post["cover_error"] = f"{e!r}"[:200]
         log(f"Cover for {cid} could not be made: {e!r}")
         return None
 
 
-def _instagram_cover(cid: str, post: dict, config: dict, fb, home: Path, data: Path, log, make=None) -> str:
+def _instagram_cover(cid: str, post: dict, config: dict, fb, home: Path, data: Path, log, make=None,
+                     text: str | None = None) -> str:
     """Instagram takes a cover only as a public link at prepare time: the cover is hosted as an
     unpublished Facebook Page photo. "" (default frame) on any problem: never blocks the Reel."""
     if not config.get("covers"):
         return ""
-    img = _cover_file(cid, post, data, log, make)
+    img = _cover_file(cid, post, data, log, False if config.get("covers") == "studio" else make, text)
     if not img:
         return ""
     try:
@@ -1461,7 +1479,8 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
         todo = [t for t in todo if state.get("attempts", {}).get(cid, {}).get(f"{t[0]}_cover", 0) < MAX_ATTEMPTS]
         if not todo or not (data / f"{cid}.mp4").exists():
             continue
-        img = _cover_file(cid, p, data, log, make)
+        img = _cover_file(cid, p, data, log, False if config.get("covers") == "studio" else make,
+                          _cover_text(state, cid, p))
         if not img:
             continue
         for name, rec, put in todo:
@@ -1524,7 +1543,7 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         else:
             continue
         c = _post_clip(cid, post)
-        cover = _instagram_cover(cid, post, config, fb, home, data, log)
+        cover = _instagram_cover(cid, post, config, fb, home, data, log, text=_cover_text(state, cid, post))
         try:
             job = state["jobs"].get(c.job, {})
             caption = instagram_caption(c, job.get("channel", ""), config, job.get("campaign", ""))

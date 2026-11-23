@@ -51,6 +51,12 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(ac.clean_hook("GTA 6 airport police have machine guns 😱"), "AIRPORT POLICE MACHINE GUNS")
         self.assertEqual(ac.clean_hook("🔥 #gta6 GTA 6"), "")
 
+    def test_label_text(self):
+        self.assertEqual(ac.label_text("Escaping a 3-star GTA 6 boat chase \U0001F602 #gta6 #Shorts"), "3-STAR BOAT CHASE")
+        self.assertEqual(ac.label_text("BOAT CHASE"), "BOAT CHASE")
+        self.assertEqual(ac.label_text("MACHINE GUNS?!"), "MACHINE GUNS?!")
+        self.assertEqual(ac.label_text("\U0001F525 #gta6"), "")
+
     def test_junk_file_raises_cover_error(self):
         junk = self.dir / "junk.mp4"
         junk.write_bytes(b"not a video at all")

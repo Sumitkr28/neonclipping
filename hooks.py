@@ -1,17 +1,27 @@
 """Readable opening headings on bright gameplay, blur and facecam layouts."""
 import math
-KEYS=('hook_duration','hook_background')
+KEYS=('hook_duration','hook_background','hook_style')
+STYLES=('box','pop')
 def settings(body):
     value=body.get('hook_duration',8);duration=float(8 if value in (None,'') else value)
     if not math.isfinite(duration) or not 2<=duration<=60:raise ValueError('Hook duration must be 2–60 seconds.')
     background=body.get('hook_background',True)
     if not isinstance(background,bool):raise ValueError('Hook background must be on or off.')
+    if (body.get('hook_style') or 'box') not in STYLES:raise ValueError('Hook style must be box or pop.')
     return duration,background
 
 def events(lines,width,height,y,scale,body):
     """ASS background + text, separate layers; no alteration of the source footage."""
     from captions import BS,stamp,safe
     duration,background=settings(body)
+    if body.get('hook_style')=='pop':
+        # Shorts-style opening: big yellow caps, thick black outline, no box, pops in (stops the swipe)
+        size=round((96 if len(lines)==1 else 86 if len(lines)==2 else 76)*scale)
+        if body.get('credit'):y=max(y,round(height*.17))  # styling draws the credit line at ~13.5% height: start below it
+        y=max(round(24*scale),min(round(y),height-round(size*1.25)*len(lines)-round(24*scale)))
+        text=(BS+'N').join(safe(line).upper() for line in lines)
+        tags='{'+BS+f'an8{BS}pos({width//2},{y}){BS}fs{size}{BS}b1{BS}c&H0000E5FF&{BS}3c&H00000000&{BS}bord{max(4,round(9*scale))}{BS}shad{max(1,round(3*scale))}{BS}4c&H00000000&{BS}fscx70{BS}fscy70{BS}t(0,140,{BS}fscx112{BS}fscy112){BS}t(140,240,{BS}fscx100{BS}fscy100){BS}fad(0,200)'+'}'
+        return [f'Dialogue: 3,0:00:00.00,{stamp(duration,True)},Main,,0,0,0,,{tags}{text}']
     size=round((78 if len(lines)==1 else 72 if len(lines)==2 else 66)*scale)
     pad=max(8,round(26*scale));line_height=round(size*1.22)
     box_w=min(round(width*.94),round(max(len(line) for line in lines)*size*.67)+pad*2)

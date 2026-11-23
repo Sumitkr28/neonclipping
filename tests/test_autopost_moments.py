@@ -153,3 +153,13 @@ class AddRecordsLanguage(AddWithMoments):
         job = autopost.add_video("https://youtu.be/x", state, self.config, ImportNeon(), info,
                                  pick=lambda u, t, c: ([{"start": 0, "end": 40}], [{"start": 1, "end": 2, "text": "hi"}], "hi"))
         self.assertEqual(state["jobs"][job]["lang"], "hi")
+
+
+class CreditOnScreen(unittest.TestCase):
+    def test_credit_names_the_creator_when_on(self):
+        for on, want in ((True, "Clip: Chan"), (False, None)):
+            neon = ImportNeon()
+            cfg = {**autopost.DEFAULT_CONFIG, "credit_on_screen": on}
+            autopost.add_video("https://youtu.be/x", {"jobs": {}}, cfg, neon, info,
+                               pick=lambda u, t, c: ([{"start": 0, "end": 30}], [], "en"))
+            self.assertEqual(neon.body.get("credit"), want)
