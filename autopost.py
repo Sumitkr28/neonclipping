@@ -1466,12 +1466,16 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
     then the post keeps its default frame."""
     if not config.get("covers") or state.get("bot_paused"):
         return
+    studio = config.get("covers") == "studio"
+    if studio:
+        _sync_youtube_thumbnails(state, now, yt, home, data, log)
     for cid, p in state["posts"].items():
         if cid in state["skipped"] or p.get("failed"):
             continue
         y, f = p.get("youtube") or {}, p.get("facebook") or {}
         todo = []
-        if y.get("video_id") and not y.get("cover") and not y.get("unscheduled") and _parse(y["publish_at"]) > now:
+        if (not studio and y.get("video_id") and not y.get("cover") and not y.get("unscheduled")
+                and _parse(y["publish_at"]) > now):  # studio mode: YouTube is the source, never overwritten
             todo.append(("youtube", y, lambda img, v=y["video_id"]: yt.set_thumbnail(home, v, img)))
         if (f.get("video_id") and f.get("phase", "scheduled") == "scheduled" and not f.get("cover")
                 and _parse(f["publish_at"]) > now):
@@ -1496,6 +1500,39 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
             rec["cover"] = True
             log(f"Cover set on {name} for {cid}")
         save_state(state, home)
+
+
+def _sync_youtube_thumbnails(state: dict, now: datetime, yt, home: Path, data: Path, log) -> None:
+    """User's choice: the thumbnail picked in YouTube Studio (its Gemini "Get suggestions") is THE cover.
+    Copy the Short's current vertical thumbnail to data/<clip>-cover.jpg whenever it changes, so the Facebook
+    Reel (and an Instagram Reel not prepared yet) gets the same image. One videos.list call (1 quota unit)."""
+    live = {cid: p for cid, p in state["posts"].items()
+            if (p.get("youtube") or {}).get("video_id") and cid not in state["skipped"]
+            and (_parse(p["youtube"]["publish_at"]) > now - timedelta(hours=6)
+                 or (p.get("facebook") or {}).get("phase") == "scheduled")}
+    if not live:
+        return
+    try:
+        urls = yt.thumbnail_urls(home, [p["youtube"]["video_id"] for p in live.values()])
+    except Exception as e:
+        log(f"Thumbnail check failed, will retry on a later run: {e!r}")
+        return
+    for cid, p in live.items():
+        y = p["youtube"]
+        url = urls.get(y["video_id"])
+        if not url or url == y.get("thumb_url"):
+            continue
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "autopost/1.0"}),
+                                        timeout=30) as r:
+                (data / f"{cid}-cover.jpg").write_bytes(r.read())
+        except OSError as e:
+            log(f"Could not download the YouTube thumbnail of {cid}: {e!r}")
+            continue
+        y["thumb_url"] = url
+        (p.get("facebook") or {}).pop("cover", None)  # re-push the new image to the Facebook Reel
+        state.get("attempts", {}).get(cid, {}).pop("facebook_cover", None)
+        log(f"Cover for {cid} taken from its YouTube thumbnail")
 
 
 def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False,

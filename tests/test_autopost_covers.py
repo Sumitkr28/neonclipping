@@ -91,16 +91,31 @@ class CoverLabel(unittest.TestCase):
         self.assertEqual(autopost.cover_label(None), "")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class StudioOnly(Covers):
-    def test_studio_mode_never_makes_covers_and_uses_a_saved_image(self):
+    """User's choice: the thumbnail picked in YouTube Studio is the cover; Facebook/Instagram follow it."""
+
+    def test_youtube_thumbnail_is_copied_and_followed_never_overwritten(self):
+        from unittest import mock
+        import io
         self.config["covers"] = "studio"
-        self.run_covers()
-        self.assertEqual((self.made, self.calls), ([], []))  # nothing saved yet: no cover anywhere
-        (self.data / "c1-cover.jpg").write_bytes(b"studio jpeg")
-        self.run_covers()
-        self.assertEqual(self.made, [])
-        self.assertEqual(self.calls, [("yt", "Y1", "c1-cover.jpg"), ("fb", "F1", "c1-cover.jpg")])
+        urls = {"Y1": "https://i.ytimg.com/vi/Y1/sardefault.jpg?sqp=A"}
+        self.yt.thumbnail_urls = lambda home, ids: {v: urls[v] for v in ids if v in urls}
+        fetched = []
+
+        def fake_open(req, timeout=0):
+            fetched.append(req.full_url)
+            return io.BytesIO(("img " + req.full_url).encode())
+        with mock.patch.object(autopost.urllib.request, "urlopen", fake_open):
+            self.run_covers()
+            self.run_covers()  # same thumbnail: nothing new
+            urls["Y1"] = "https://i.ytimg.com/vi/Y1/sardefault.jpg?sqp=B"  # the user picked a Studio suggestion
+            self.run_covers()
+        self.assertEqual(fetched, [urls["Y1"].replace("=B", "=A"), urls["Y1"]])
+        self.assertEqual(self.made, [])  # autopost never makes its own cover in studio mode
+        self.assertEqual(self.calls, [("fb", "F1", "c1-cover.jpg"), ("fb", "F1", "c1-cover.jpg")])  # no ("yt", ...)
+        self.assertTrue((self.data / "c1-cover.jpg").read_bytes().endswith(b"=B"))
+
+
+if __name__ == "__main__":
+    unittest.main()

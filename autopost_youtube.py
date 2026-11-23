@@ -121,6 +121,18 @@ def set_thumbnail(home: Path, video_id: str, image: Path, svc=None) -> None:
         videoId=video_id, media_body=MediaFileUpload(str(image), mimetype="image/jpeg")).execute()
 
 
+def thumbnail_urls(home: Path, video_ids: list[str], svc=None) -> dict[str, str]:
+    """{video_id: URL of its current vertical (Shorts) thumbnail}; the URL changes when the thumbnail does."""
+    svc, out = svc or service(home), {}
+    for i in range(0, len(video_ids), 50):
+        for item in svc.videos().list(part="snippet", id=",".join(video_ids[i:i + 50])).execute().get("items", []):
+            th = item["snippet"].get("thumbnails") or {}
+            best = th.get("shortsAspectRatio") or th.get("maxres") or th.get("high") or {}
+            if best.get("url"):
+                out[item["id"]] = best["url"]
+    return out
+
+
 def read_status(home: Path, video_id: str, svc=None) -> dict:
     svc = svc or service(home)
     return svc.videos().list(part="status", id=video_id).execute()["items"][0]["status"]
