@@ -1827,9 +1827,14 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     ist = now.astimezone(IST)
     day = ist.date().isoformat()
     made = state.setdefault("myth", {})
-    if day in made or ist.strftime("%H:%M") < m.get("prepare_from_ist", "09:00"):
+    if ist.strftime("%H:%M") < m.get("prepare_from_ist", "09:00"):
         return
-    made[day] = {"status": "making", "started": _iso(now)}
+    rec = made.get(day)
+    if rec:  # retry a failed (or crashed) day: up to 3 tries, 30 minutes apart (Gemini is often overloaded)
+        stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(hours=3)
+        if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= 3                 or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
+            return
+    made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1}
     (spawn or _spawn)(["myth"])
     log(f"Mythology Short for {day}: being made")
 
@@ -1859,11 +1864,19 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub)}
         msg = f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
     except Exception as e:
-        status = {"status": "failed", "error": f"{e}"[:200]}
-        msg = f"Mythology Short failed today: {e}"
+        status = {"status": "failed", "error": f"{e}"[:200], "at": _iso(datetime.now(UTC))}
+        msg = f"Mythology Short failed (will retry, up to 3 tries a day): {e}"
+    finally:
+        try:  # user's choice: no browser left open after the task
+            __import__("autopost_studio").close_chrome()
+        except Exception:
+            pass
+        for d in (data / "myth").glob("2*"):  # work folders of tries that failed before making anything
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
 
     def record(s, c):
-        s.setdefault("myth", {})[day] = status
+        s.setdefault("myth", {})[day] = {**(s.get("myth", {}).get(day) or {}), **status}
         s.setdefault("bot_events", []).append({"kind": "myth", "text": msg})
     _mutate_state(home, record)
     return msg
