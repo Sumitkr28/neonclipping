@@ -46,13 +46,13 @@ class CoverTests(unittest.TestCase):
 
     def test_clean_hook(self):
         self.assertEqual(ac.clean_hook("POV: robbing a pawn shop in GTA 6 🔥"), "ROBBING A PAWN SHOP")
-        h = ac.clean_hook("Escaping a 3-star GTA 6 boat chase 😂 #gta6 #Shorts")
+        h = ac.clean_hook("Escaping a 3-star GTA 6 boat chase 😂 #gta6 #viral")
         self.assertEqual(h, "ESCAPING 3-STAR BOAT CHASE")
         self.assertEqual(ac.clean_hook("GTA 6 airport police have machine guns 😱"), "AIRPORT POLICE MACHINE GUNS")
         self.assertEqual(ac.clean_hook("🔥 #gta6 GTA 6"), "")
 
     def test_label_text(self):
-        self.assertEqual(ac.label_text("Escaping a 3-star GTA 6 boat chase \U0001F602 #gta6 #Shorts"), "3-STAR BOAT CHASE")
+        self.assertEqual(ac.label_text("Escaping a 3-star GTA 6 boat chase \U0001F602 #gta6 #viral"), "3-STAR BOAT CHASE")
         self.assertEqual(ac.label_text("BOAT CHASE"), "BOAT CHASE")
         self.assertEqual(ac.label_text("MACHINE GUNS?!"), "MACHINE GUNS?!")
         self.assertEqual(ac.label_text("\U0001F525 #gta6"), "")

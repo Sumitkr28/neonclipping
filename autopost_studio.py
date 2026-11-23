@@ -1,0 +1,201 @@
+"""Thumbnails from YouTube Studio's Gemini ("Get suggestions" -> "Design Your Thumbnail"): the user's choice.
+
+YouTube has no API for these suggestions, so this drives a separate Chrome (its own profile on D:, signed in
+once by the user; never by this code) over Chrome's local DevTools port: open the Short's edit page, click
+"Get suggestions", wait for Gemini's designs, download its first one. autopost then sets it with the API.
+"""
+import base64
+import json
+import socket
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+PORT = 9222
+PROFILE = r"D:\DevCache\chrome-studio"
+CHROME = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+WAIT_DESIGNS = 480  # seconds: Gemini says "this might take a few minutes"
+
+FIND_BUTTON = """(() => { const b = [...document.querySelectorAll('button')]
+  .find(e => (e.innerText || '').trim() === 'Get suggestions'); if (!b) return false; b.click(); return true; })()"""
+DESIGNS = """(async () => { const panel = [...document.querySelectorAll('img')]
+  .filter(i => i.getBoundingClientRect().x > 1000 && i.getBoundingClientRect().width > 100);
+  for (const i of panel) { i.scrollIntoView({block: 'center'}); await new Promise(r => setTimeout(r, 600)); }  // lazy images
+  return [...document.querySelectorAll('img')].filter(i => i.src.includes('file_downloads')).map(i => i.src); })()"""
+FETCH = """(async (src) => { const u = new Uint8Array(await (await fetch(src, {credentials: 'include'})).arrayBuffer());
+  let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768));
+  return btoa(s); })"""
+
+
+class StudioError(Exception):
+    pass
+
+
+def _port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_chrome(port: int = PORT, launch=subprocess.Popen) -> None:
+    """Start the Studio Chrome (minimised, its own D: profile) when it is not running."""
+    if _port_open(port):
+        return
+    launch([CHROME, f"--remote-debugging-port={port}", "--remote-allow-origins=http://127.0.0.1",
+            f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check",
+            "--start-minimized", "about:blank"])
+    for _ in range(30):
+        if _port_open(port):
+            return
+        time.sleep(1)
+    raise StudioError("the Studio Chrome did not start")
+
+
+class Page:
+    """One Chrome tab over the DevTools protocol (websocket-client, already installed with yt-dlp)."""
+
+    def __init__(self, port: int = PORT):
+        import websocket
+        tabs = [t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
+                if t["type"] == "page"]
+        tab = next((t for t in tabs if "studio.youtube.com" in t["url"]), tabs[0] if tabs else None)
+        if not tab:
+            raise StudioError("the Studio Chrome has no open tab")
+        self.ws, self.n = websocket.create_connection(tab["webSocketDebuggerUrl"], timeout=90,
+                                                      suppress_origin=True), 0
+
+    def send(self, method: str, **params):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        while True:
+            m = json.loads(self.ws.recv())
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise StudioError(f"{method}: {m['error'].get('message')}")
+                return m.get("result", {})
+
+    def eval(self, js: str, arg=None):
+        expr = f"({js})({json.dumps(arg)})" if arg is not None else js
+        r = self.send("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+        if r.get("exceptionDetails"):
+            raise StudioError(f"page script failed: {r['exceptionDetails'].get('text')}")
+        return r.get("result", {}).get("value")
+
+    def close(self):
+        self.ws.close()
+
+
+def gemini_designs(video_id: str, folder: Path, page=None, sleep=time.sleep, wait: int = WAIT_DESIGNS) -> list[Path]:
+    """All of Gemini's thumbnail designs for the Short (usually 3), saved in `folder` as <video>_<n>.png."""
+    own = page is None
+    if own:
+        ensure_chrome()
+        page = Page()
+    try:
+        page.send("Emulation.setDeviceMetricsOverride", width=1800, height=1000, deviceScaleFactor=1, mobile=False)
+        page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit")
+        for _ in range(30):  # the edit page builds itself after load
+            sleep(2)
+            href = page.eval("location.href") or ""
+            if "accounts.google.com" in href:
+                raise StudioError("the Studio Chrome is signed out: open it and sign in again")
+            if page.eval(FIND_BUTTON):
+                break
+        else:
+            raise StudioError("no 'Get suggestions' button on the Studio page")
+        designs, first = [], None
+        for n in range(max(1, wait // 10)):  # images arrive one by one, sometimes minutes apart
+            sleep(10)
+            designs = list(dict.fromkeys(page.eval(DESIGNS) or []))
+            first = n if designs and first is None else first
+            if len(designs) >= 3 or (first is not None and n - first >= 12):  # ~2 min more for the rest
+                break
+        if not designs:
+            raise StudioError("Gemini sent no thumbnail designs in time")
+        folder.mkdir(parents=True, exist_ok=True)
+        out = []
+        for n, src in enumerate(dict.fromkeys(designs), 1):
+            path = folder / f"{video_id}_{n}.png"
+            path.write_bytes(base64.b64decode(page.eval(FETCH, src)))
+            out.append(path)
+        return out
+    finally:
+        if own:
+            page.close()
+
+
+GAME_TITLE = "Grand Theft Auto VI"
+SHOW_MORE = """(() => { const b = [...document.querySelectorAll('button, ytcp-button')]
+  .find(e => (e.innerText || '').trim() === 'Show more'); if (b) b.click(); return !!b; })()"""
+GAME_INPUT = """(() => { const all = []; const walk = r => { for (const e of r.querySelectorAll('input')) all.push(e);
+  for (const e of r.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); }; walk(document);
+  const i = all.find(e => /game title/i.test(e.getAttribute('aria-label') || '') ||
+    /game title/i.test((e.closest('[label]') || {}).getAttribute?.('label') || ''));
+  if (!i) return null; i.scrollIntoView({block: 'center'}); i.focus(); i.select && i.select();
+  const r = i.getBoundingClientRect(); return {value: i.value, x: r.x + 30, y: r.y + r.height / 2}; })()"""
+PICK_GAME = """((name) => { const opt = [...document.querySelectorAll('tp-yt-paper-item, [role=option], ytcp-text-menu li, li')]
+  .find(e => (e.innerText || '').trim().startsWith(name)); if (!opt) return false; opt.click(); return true; })"""
+SAVE = """(() => { const b = [...document.querySelectorAll('button, ytcp-button')]
+  .find(e => (e.innerText || '').trim() === 'Save' && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+  if (!b) return false; b.click(); return true; })()"""
+
+
+def set_game_title(video_id: str, page=None, sleep=time.sleep, name: str = GAME_TITLE) -> str:
+    """Studio's "Game title" for the Short (no API field exists): 'set', 'already' or raises StudioError."""
+    own = page is None
+    if own:
+        ensure_chrome()
+        page = Page()
+    try:
+        page.send("Emulation.setDeviceMetricsOverride", width=1800, height=1000, deviceScaleFactor=1, mobile=False)
+        page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit")
+        for _ in range(20):
+            sleep(2)
+            if "accounts.google.com" in (page.eval("location.href") or ""):
+                raise StudioError("the Studio Chrome is signed out: open it and sign in again")
+            if page.eval(SHOW_MORE):
+                break
+        field = None
+        for _ in range(10):
+            sleep(1.5)
+            field = page.eval(GAME_INPUT)
+            if field:
+                break
+        if not field:
+            raise StudioError("no 'Game title' field (is the category Gaming?)")
+        if field["value"].strip() == name:
+            return "already"
+        page.send("Input.dispatchMouseEvent", type="mousePressed", x=field["x"], y=field["y"], button="left", clickCount=3)
+        page.send("Input.dispatchMouseEvent", type="mouseReleased", x=field["x"], y=field["y"], button="left", clickCount=3)
+        page.send("Input.insertText", text=name)
+        for _ in range(10):  # Studio only keeps a game picked from its list
+            sleep(1.5)
+            if page.eval(PICK_GAME, name):
+                break
+        else:
+            raise StudioError(f"Studio did not offer '{name}' in its game list")
+        sleep(1.5)
+        if not page.eval(SAVE):
+            raise StudioError("the Save button stayed disabled")
+        sleep(4)
+        return "set"
+    finally:
+        if own:
+            page.close()
+
+
+def close_chrome(port: int = PORT) -> bool:
+    """Close the Studio Chrome (user: close the browser when the task is done). False if it was not running."""
+    if not _port_open(port):
+        return False
+    import websocket
+    url = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=5))["webSocketDebuggerUrl"]
+    ws = websocket.create_connection(url, timeout=10, suppress_origin=True)
+    try:
+        ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+    finally:
+        ws.close()
+    return True

@@ -57,7 +57,7 @@ class YouTubeTests(unittest.TestCase):
         self.mp4.write_bytes(b"x")
 
     def _upload(self, fake):
-        return yt.upload(self.home, self.mp4, "Title #Shorts", "desc",
+        return yt.upload(self.home, self.mp4, "Title #viral", "desc",
                          datetime(2026, 11, 21, 17, 0, tzinfo=UTC), ["GTA6"], svc=fake)
 
     def test_upload_body(self):

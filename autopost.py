@@ -304,9 +304,9 @@ def _plain(s: str) -> str:
 
 
 def youtube_title(c: Clip, topic: str = "") -> str:
-    """'<title> #gta6 #Shorts': the topic's hashtag too (user's choice), within YouTube's 100 chars."""
+    """'<title> #gta6 #viral' (user's choice), within YouTube's 100 chars."""
     t = clean_tag(topic.replace(" ", ""))
-    tag = (f" #{t}" if t else "") + " #Shorts"
+    tag = (f" #{t}" if t else "") + " #viral"  # user's choice: "#gta6 #viral", not "#Shorts"
     return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
 
 
@@ -1469,6 +1469,7 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
         return
     studio = config.get("covers") == "studio"
     if studio:
+        _studio_step(state, config, now, yt, home, data, log)
         _sync_youtube_thumbnails(state, now, yt, home, data, log)
     for cid, p in state["posts"].items():
         if cid in state["skipped"] or p.get("failed"):
@@ -1501,6 +1502,55 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
             rec["cover"] = True
             log(f"Cover set on {name} for {cid}")
         save_state(state, home)
+
+
+def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data: Path, log, studio=None,
+                 gem=autopost_gemini, per_run: int = 1) -> None:
+    """User's choice, for every scheduled Short: YouTube Studio's Gemini thumbnail (best of its designs, picked
+    by Gemini, with a GTA VI badge and a small caption) and the game title "Grand Theft Auto VI". Drives the
+    Studio Chrome (autopost_studio); slow (minutes per Short), so `per_run` Shorts per run, MAX_ATTEMPTS each.
+    Any failure leaves the Short as it is: never blocks a post."""
+    import autopost_cover
+    studio = studio or __import__("autopost_studio")
+    done = 0
+    for cid, p in state["posts"].items():
+        y = p.get("youtube") or {}
+        if (done >= per_run or not y.get("video_id") or y.get("studio") or y.get("unscheduled")
+                or cid in state["skipped"] or _parse(y["publish_at"]) <= now + timedelta(minutes=30)
+                or state.get("attempts", {}).get(cid, {}).get("studio", 0) >= MAX_ATTEMPTS):
+            continue
+        done += 1
+        try:
+            designs = studio.gemini_designs(y["video_id"], data / "studio_thumbs")
+            best = 0
+            if len(designs) > 1:
+                try:
+                    best = gem.choose_image(home, p.get("title", ""), designs, config["gemini_models"])
+                except Exception as e:
+                    log(f"Gemini could not compare the designs for {cid}, using the first: {e!r}")
+            out = data / f"{cid}-cover.jpg"
+            autopost_cover.caption_image(designs[best], _cover_text(state, cid, p), out,
+                                         logo=data / "assets" / "gta6_logo.png")
+            yt.set_thumbnail(home, y["video_id"], out)
+        except Exception as e:
+            n = _attempt(state, cid, "studio")
+            log(f"Studio thumbnail for {cid} failed (attempt {n}): {e!r}")
+            if "signed out" in str(e):
+                return  # every Short would fail the same way until the user signs in again
+            continue
+        y["studio"] = True
+        y.pop("thumb_url", None)  # the sync below copies the new thumbnail to Facebook/Instagram
+        log(f"Studio thumbnail set for {cid} (design {best + 1} of {len(designs)})")
+        try:
+            log(f"Game title for {cid}: {studio.set_game_title(y['video_id'])}")
+        except Exception as e:
+            log(f"Game title for {cid} not set: {e!r}")
+        save_state(state, home)
+    if done:
+        try:
+            studio.close_chrome()  # user's choice: no browser left open after the task
+        except Exception as e:
+            log(f"Could not close the Studio Chrome: {e!r}")
 
 
 def _sync_youtube_thumbnails(state: dict, now: datetime, yt, home: Path, data: Path, log) -> None:

@@ -100,7 +100,7 @@ class CaptionFormatTests(Base):
 
     def test_youtube_and_social_text_formats(self):
         c = self.vc()
-        self.assertEqual(autopost.youtube_title(c), "GTA 6 Driving Was Way Too Close! 😭 #Shorts")
+        self.assertEqual(autopost.youtube_title(c), "GTA 6 Driving Was Way Too Close! 😭 #viral")
         self.assertEqual(
             autopost.youtube_description(c, "MrBeast Gaming", self.config),
             "He clips the wall at full speed\nWould you drive it like this?\n\nCredit: MrBeast Gaming\n\n"
@@ -154,11 +154,11 @@ class CaptionFormatTests(Base):
     def test_youtube_title_limit(self):
         c = Clip("a", "j", "x" * 150, "h", 1, 0, 1, True)
         t = autopost.youtube_title(c)
-        self.assertTrue(len(t) <= 100 and t.endswith(" #Shorts"))
-        self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #Shorts")
-        self.assertEqual(autopost.youtube_title(self.mk("a"), "GTA 6"), "Huge jump #gta6 #Shorts")
+        self.assertTrue(len(t) <= 100 and t.endswith(" #viral"))
+        self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #viral")
+        self.assertEqual(autopost.youtube_title(self.mk("a"), "GTA 6"), "Huge jump #gta6 #viral")
         t = autopost.youtube_title(c, "GTA 6")
-        self.assertTrue(len(t) <= 100 and t.endswith(" #gta6 #Shorts"))
+        self.assertTrue(len(t) <= 100 and t.endswith(" #gta6 #viral"))
 
 
 class ScheduleTests(Base):
@@ -336,7 +336,7 @@ class SourceTests(Base):
 class CaptionTests(Base):
     def test_angle_brackets_stripped_and_empty_credit_omitted(self):
         c = Clip("a", "j", "Big <b>jump</b>", "Hook <x>", 5, 0, 10, True)
-        self.assertEqual(autopost.youtube_title(c), "Big bjump/b #Shorts")
+        self.assertEqual(autopost.youtube_title(c), "Big bjump/b #viral")
         self.assertNotIn("<", autopost.youtube_description(c, "Chan<", self.config))
         self.assertNotIn("Credit", autopost.instagram_caption(c, "", self.config))
         self.assertIn("Credit: Chan", autopost.instagram_caption(c, "Chan", self.config))

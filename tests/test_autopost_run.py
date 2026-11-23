@@ -956,7 +956,7 @@ class TestAutoClean(Run):
 class PoolRefreshTests(Base):
     def vids(self):
         v = lambda t, d, n: {"title": t, "description": d, "views": n}  # noqa: E731
-        return [v("GTA 6 #GTA6 #Shorts #ps5 #viral", "#PS5 #funny #Rockstar", 100),
+        return [v("GTA 6 #GTA6 #viral #ps5 #viral", "#PS5 #funny #Rockstar", 100),
                 v("x #ps5 #viral #funny", "", 50),
                 v("y #viral #gaming", "#café #café", 1000),
                 v("z #funny #café #solo", "", 10)]

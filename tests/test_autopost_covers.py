@@ -119,3 +119,31 @@ class StudioOnly(Covers):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StudioStep(unittest.TestCase):
+    def test_one_short_per_run_gets_designs_badge_and_game_title_never_twice(self):
+        import types
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        from PIL import Image
+        calls = []
+
+        def designs(vid, folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            out = []
+            for n in (1, 2):
+                f = folder / f"{vid}_{n}.png"; Image.new("RGB", (768, 1365), (n * 60, 0, 0)).save(f); out.append(f)
+            calls.append(("designs", vid)); return out
+        studio = types.SimpleNamespace(gemini_designs=designs, set_game_title=lambda vid: calls.append(("game", vid)) or "set",
+                                        close_chrome=lambda: calls.append(("close",)))
+        gem = types.SimpleNamespace(choose_image=lambda home, t, imgs, m: 1)
+        yt = types.SimpleNamespace(set_thumbnail=lambda home, vid, img: calls.append(("thumb", vid, img.name)))
+        state = {"skipped": {}, "titles": {}, "posts": {
+            "a": {"title": "Boat chase in GTA 6", "youtube": {"video_id": "VA", "publish_at": LATER}},
+            "b": {"title": "Bank job", "youtube": {"video_id": "VB", "publish_at": LATER}}}}
+        for _ in range(3):
+            autopost._studio_step(state, {"gemini_models": ["m"]}, NOW, yt, d, d, lambda m: None, studio=studio, gem=gem)
+        calls[:] = [c for c in calls if c != ("close",)] if calls.count(("close",)) == 2 else calls + [("bad",)]
+        self.assertEqual(calls, [("designs", "VA"), ("thumb", "VA", "a-cover.jpg"), ("game", "VA"),
+                                 ("designs", "VB"), ("thumb", "VB", "b-cover.jpg"), ("game", "VB")])
+        self.assertTrue(state["posts"]["a"]["youtube"]["studio"])

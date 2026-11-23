@@ -269,6 +269,56 @@ def _label(im, hook, cam_y):
     d.text((W / 2, TAG_Y), "GTA 6", font=f, anchor="mm", fill=PINK, stroke_width=8, stroke_fill=(20, 0, 20))
 
 
+def _gta_badge(width: int) -> Image.Image:
+    """A "GTA VI" badge in the game's colours (white GTA, pink-to-orange VI, thick black outline), drawn here
+    rather than copying Rockstar's logo artwork."""
+    f = _font(200)
+    gw, vw, gap = f.getlength("GTA"), f.getlength("VI"), 40
+    lay = Image.new("RGBA", (int(gw + vw + gap) + 80, 300), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    d.text((40 + 8, 250 + 10), "GTA", font=f, anchor="ls", fill="black", stroke_width=16, stroke_fill="black")
+    d.text((40 + gw + gap + 8, 250 + 10), "VI", font=f, anchor="ls", fill="black", stroke_width=16, stroke_fill="black")
+    d.text((40, 250), "GTA", font=f, anchor="ls", fill="white", stroke_width=14, stroke_fill="black")
+    mask = Image.new("L", lay.size, 0)
+    ImageDraw.Draw(mask).text((40 + gw + gap, 250), "VI", font=f, anchor="ls", fill=255)
+    grad = Image.new("RGBA", lay.size)
+    for y in range(lay.height):  # pink at the top to orange at the bottom
+        k = y / lay.height
+        ImageDraw.Draw(grad).line([(0, y), (lay.width, y)], fill=(255, int(60 + 120 * k), int(170 - 120 * k), 255))
+    d.text((40 + gw + gap, 250), "VI", font=f, anchor="ls", fill="black", stroke_width=14, stroke_fill="black")
+    lay.paste(grad, (0, 0), mask)
+    lay = lay.crop(lay.getbbox())
+    return lay.resize((width, int(lay.height * width / lay.width)), Image.LANCZOS)
+
+
+def caption_image(src: Path, text: str, out: Path, width_frac: float = 0.6, logo: Path | None = None,
+                  badge: bool = True) -> Path:
+    """A downloaded design (YouTube Studio's Gemini thumbnail, the user's choice) as a 1080x1920 JPEG with a
+    "GTA VI" badge (or the user's own logo file) at the top and a SMALL slanted label under it."""
+    im = Image.open(src).convert("RGB").resize((W, H), Image.LANCZOS)
+    y = 60
+    mark = None
+    if logo and Path(logo).exists():
+        mark = Image.open(logo).convert("RGBA")
+        mark = mark.resize((int(W * 0.34), int(mark.height * W * 0.34 / mark.width)), Image.LANCZOS)
+    elif badge:
+        mark = _gta_badge(int(W * 0.36))
+    if mark:
+        im.paste(mark, ((W - mark.width) // 2, y), mark)
+        y += mark.height + 10
+    words = label_text(text).upper().split()
+    if words:
+        one = " ".join(words)
+        lines = [one] if len(one) <= 16 or len(words) == 1 else [" ".join(words[:-1]), words[-1]]
+        lay = _label_layer(lines)
+        lay = lay.crop(lay.getbbox())
+        k = width_frac * W / lay.width
+        lay = lay.resize((int(lay.width * k), int(lay.height * k)), Image.LANCZOS)
+        im.paste(lay, ((W - lay.width) // 2, y), lay)
+    im.save(out, "JPEG", quality=90)
+    return out
+
+
 def pick_moment(video_path: Path) -> float:
     """Time (seconds) of the frame make_cover would use. Raises CoverError."""
     video_path = Path(video_path)

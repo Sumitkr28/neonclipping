@@ -75,9 +75,10 @@ def _error_of(raw: bytes):
         return None, None, ""
 
 
-def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=REQUEST_TIMEOUT):
+def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=REQUEST_TIMEOUT, images=()):
     """One model's parsed answer, or GeminiError(transient=True) when the next model should be tried."""
-    body = {"contents": [{"parts": [{"text": prompt}]}],
+    parts = [{"text": prompt}] + [{"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in images]
+    body = {"contents": [{"parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7,
                                  "responseSchema": schema}}
     req = urllib.request.Request(
@@ -192,3 +193,24 @@ def translate(home: Path, lines: list[tuple[str, str]], models: list[str], http=
         *[f"{i}: {t}" for i, t in lines]])
     return _run(home, prompt, models, http, schema=LINES_SCHEMA, timeout=180,
                 parse=lambda a: {str(x["id"]): str(x["en"]).strip() for x in a["lines"]})[0]
+
+
+BEST_SCHEMA = {"type": "OBJECT", "required": ["best"], "properties": {"best": {"type": "INTEGER"}}}
+
+
+def choose_image(home: Path, title: str, images: list[Path], models: list[str], http=None) -> int:
+    """Index of the most clickable thumbnail for a YouTube Short titled `title` (0 when unsure)."""
+    import base64
+    import io
+    from PIL import Image
+    small = []
+    for p in images:
+        buf = io.BytesIO()
+        Image.open(p).convert("RGB").resize((360, 640)).save(buf, "JPEG", quality=80)
+        small.append(base64.b64encode(buf.getvalue()).decode())
+    prompt = (f'These are {len(images)} candidate thumbnails (in order, numbered from 1) for a GTA 6 YouTube Short '
+              f'titled "{title}". Pick the ONE most likely to make a gamer click: clear subject, strong action or '
+              'emotion, readable at a small size, true to the title. Reply with JSON only: {"best": <number>}.')
+    n = _run(home, prompt, models, http, schema=BEST_SCHEMA, images=small,
+             parse=lambda a: int(a["best"]))[0]
+    return n - 1 if 1 <= n <= len(images) else 0
