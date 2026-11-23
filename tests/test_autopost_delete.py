@@ -68,3 +68,9 @@ class FollowsReedits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParseTimes(unittest.TestCase):
+    def test_parse_accepts_javascript_milliseconds(self):
+        self.assertEqual(autopost._iso(autopost._parse("2026-11-23T02:00:41.124Z")), "2026-11-23T02:00:41Z")
+        self.assertEqual(autopost._iso(autopost._parse("2026-11-23T02:00:00Z")), "2026-11-23T02:00:00Z")

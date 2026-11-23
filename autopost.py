@@ -93,7 +93,8 @@ def _iso(dt: datetime) -> str:
 
 
 def _parse(s: str) -> datetime:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    """'...Z' UTC times; also with milliseconds, as JavaScript's toISOString() writes them (the Worker does)."""
+    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(UTC)
 
 
 def _write_json_atomic(path: Path, obj) -> None:
@@ -2082,6 +2083,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 yt_down = _run_youtube(state, config, clips, now, youtube, home, data, log, events)
             except Exception as e:
                 log(f"YouTube step failed: {e!r}")
+        try:  # before Instagram: a Reel being prepared now must already have its YouTube Studio cover
+            _run_covers(state, config, now, youtube, facebook, home, data, log)
+        except Exception as e:  # covers are decoration: never let them stop the run
+            log(f"Covers step failed: {e!r}")
         if config["instagram_enabled"] and ig_connected:
             feed = not config["youtube_enabled"] or bool(state["youtube_paused"]) or yt_down
             fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]]
@@ -2094,10 +2099,6 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                     _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:
                 log(f"Instagram step failed: {e!r}")
-        try:
-            _run_covers(state, config, now, youtube, facebook, home, data, log)
-        except Exception as e:  # covers are decoration: never let them stop the run
-            log(f"Covers step failed: {e!r}")
         if bot_configured(home):  # last, in its own isolation: posting is already done and saved
             save_state(state, home)
             synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot, facebook)
