@@ -93,7 +93,7 @@ test("test_earnings_facebook_only_if_campaign_allows", async () => {
   assert.match(out, /p1 \[No\]: \$0\.00/);
   assert.match(out, /p2 \[Yes\]: \$10\.00/);
   const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } });
-  assert.match(v, /Facebook: 0 \/ 10,000/);
+  assert.match(v, /Facebook: 0 views on today's clips · 10,000 over the last 7 days/);
   assert.match(await COMMANDS.top(e, "", NOW), /Facebook 5,000/);
 });
 

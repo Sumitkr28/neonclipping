@@ -76,6 +76,7 @@ DEFAULT_CONFIG = {
     "gemini_enabled": True,
     "youtube_window_hours": 48,
     "youtube_lang_slots_ist": {},
+    "facebook_enabled": True,  # False: Instagram only, no Facebook Page Reels
     "covers": False,  # True: autopost makes covers; "studio" (user's choice): only data/<clip>-cover.jpg images
                       # saved from YouTube Studio's AI suggestions, pushed to YouTube, Instagram and Facebook
     "credit_on_screen": False,  # user's choice (on): "Clip: <creator>" on the video  # user's choice (on): hook text + streamer reaction cover on YouTube, Instagram, Facebook  # e.g. {"19:00": ["hi"]}: a 7 PM India slot only for Hindi videos
@@ -348,6 +349,17 @@ def hashtags(c: Clip, channel: str, config: dict, social: bool, campaign: str = 
         if t not in keep:
             drop.add(t)
     return [t for t in out if t not in drop]
+
+
+def _credit(job: dict) -> str:
+    """Who the description credits: the creator's @handle when known (user's choice, e.g. @MrBeastGaming)."""
+    return job.get("handle") or job.get("channel", "")
+
+
+def source_handle(url: str) -> str:
+    """The source channel's @handle from the info already fetched for this add (no extra YouTube lookup)."""
+    h = str((_INFO.get(url) or {}).get("uploader_id") or "")
+    return h if h.startswith("@") else ""
 
 
 def _caption(lines: list[str], channel: str, tags: list[str], limit: int | None = None) -> str:
@@ -931,6 +943,8 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         body["credit"] = f"Clip: {details[1]}"[:46]
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
+    if source_handle(url):
+        state["jobs"][job]["handle"] = source_handle(url)
     if picked and picked[2]:
         state["jobs"][job]["lang"] = picked[2]  # language-only YouTube slots (7 PM India for Hindi)
     return job
@@ -1130,7 +1144,7 @@ def preview(job: str, state: dict, config: dict, now: datetime | None = None,
     clips, skipped = candidates(sim, config, data, home)
     plan = {c.id: s for s, c in plan_youtube(sim, config, clips, now)}
     counts = dict(sim["instagram_day_count"])
-    channel, camp = sim["jobs"][job].get("channel", ""), sim["jobs"][job].get("campaign", "")
+    channel, camp = _credit(sim["jobs"][job]), sim["jobs"][job].get("campaign", "")
     lines = []
     for c in (c for c in clips if c.job == job):
         slot = plan.get(c.id)
@@ -1214,7 +1228,7 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
         if not path.exists():
             state["skipped"][c.id] = "file missing"
             continue
-        channel, camp = state["jobs"][c.job].get("channel", ""), state["jobs"][c.job].get("campaign", "")
+        channel, camp = _credit(state["jobs"][c.job]), state["jobs"][c.job].get("campaign", "")
         try:
             vid = yt.upload(home, path, youtube_title(c, config["topic"]), youtube_description(c, channel, config, camp),
                             slot, hashtags(c, channel, config, False, camp), svc=svc)
@@ -1277,7 +1291,7 @@ def _run_instagram(state, config, clips, now, ig, home, data, log, feed: bool) -
         c = _post_clip(cid, post)
         try:
             job = state["jobs"].get(c.job, {})
-            media_id, link = ig.post_reel(home, path, instagram_caption(c, job.get("channel", ""), config,
+            media_id, link = ig.post_reel(home, path, instagram_caption(c, _credit(job), config,
                                                                         job.get("campaign", "")))
         except Exception as e:  # InstagramError, or anything odd (KeyError, timeout, ...)
             if getattr(e, "code", None) == 190:
@@ -1371,7 +1385,7 @@ def _facebook_pass(state, config, now, fb, home, data, log, events=None) -> None
         own = [s for s in free if target and _iso(s) == target]
         slots = (own + [s for s in free if s not in own])[:3]
         job = state["jobs"].get(p.get("job"), {})
-        caption = instagram_caption(_post_clip(cid, p), job.get("channel", ""), config, job.get("campaign", ""))
+        caption = instagram_caption(_post_clip(cid, p), _credit(job), config, job.get("campaign", ""))
         for slot in slots:
             rec = p.get("facebook")
 
@@ -1479,7 +1493,8 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
         if (not studio and y.get("video_id") and not y.get("cover") and not y.get("unscheduled")
                 and _parse(y["publish_at"]) > now):  # studio mode: YouTube is the source, never overwritten
             todo.append(("youtube", y, lambda img, v=y["video_id"]: yt.set_thumbnail(home, v, img)))
-        if (f.get("video_id") and f.get("phase", "scheduled") == "scheduled" and not f.get("cover")
+        if (config.get("facebook_enabled", True) and f.get("video_id") and f.get("phase", "scheduled") == "scheduled"
+                and not f.get("cover")
                 and _parse(f["publish_at"]) > now):
             todo.append(("facebook", f, lambda img, v=f["video_id"]: fb.set_thumbnail(home, v, img)))
         todo = [t for t in todo if state.get("attempts", {}).get(cid, {}).get(f"{t[0]}_cover", 0) < MAX_ATTEMPTS]
@@ -1518,6 +1533,16 @@ def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data:
         if (done >= per_run or not y.get("video_id") or y.get("studio") or y.get("unscheduled")
                 or cid in state["skipped"] or _parse(y["publish_at"]) <= now + timedelta(minutes=30)
                 or state.get("attempts", {}).get(cid, {}).get("studio", 0) >= MAX_ATTEMPTS):
+            continue
+        if cid in state.get("reuse_cover", []) and (data / f"{cid}-cover.jpg").exists():
+            try:  # moved to another channel: keep the thumbnail it already had, no new Gemini round
+                yt.set_thumbnail(home, y["video_id"], data / f"{cid}-cover.jpg")
+                state["reuse_cover"].remove(cid)
+                y["studio"] = True
+                log(f"Thumbnail re-used for {cid}: {studio.set_game_title(y['video_id'])} game title")
+            except Exception as e:
+                log(f"Re-using the thumbnail for {cid} failed: {e!r}")
+            save_state(state, home)
             continue
         done += 1
         try:
@@ -1634,7 +1659,7 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         cover = _instagram_cover(cid, post, config, fb, home, data, log, text=_cover_text(state, cid, post))
         try:
             job = state["jobs"].get(c.job, {})
-            caption = instagram_caption(c, job.get("channel", ""), config, job.get("campaign", ""))
+            caption = instagram_caption(c, _credit(job), config, job.get("campaign", ""))
             container = (ig.prepare_reel(home, path, caption, cover_url=cover) if cover
                          else ig.prepare_reel(home, path, caption))
         except Exception as e:
@@ -1750,7 +1775,8 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                     "paused_reason": state.get("youtube_paused"),
                     "backlog_until": max(backlog, default=None), "error": state.get("yt_status")},
         "instagram": {"connected": ig_ok and not state.get("ig_status"), "error": state.get("ig_status")},
-        "facebook": {"connected": fb_ok, "error": state.get("fb_status")},
+        "facebook": {"connected": fb_ok, "error": state.get("fb_status"),
+                     "enabled": bool(config.get("facebook_enabled", True))},
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
         "disks": disk_usage(),
         "jobs": _snapshot_jobs(state, config, data, now),
@@ -2144,7 +2170,8 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 if bot_configured(home):
                     _run_instagram_prepare(state, config, clips, now, instagram, home, data, log, feed, events,
                                            fb=facebook)
-                    _facebook_pass(state, config, now, facebook, home, data, log, events)
+                    if config.get("facebook_enabled", True):  # user's choice 2026-11-24: Instagram only for now
+                        _facebook_pass(state, config, now, facebook, home, data, log, events)
                 else:
                     _run_instagram(state, config, fresh, now, instagram, home, data, log, feed)
             except Exception as e:

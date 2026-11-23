@@ -56,9 +56,12 @@ function earn(posts, campaigns) {
 
 const NO_CAMPAIGNS = "No campaigns set up, so no earnings estimate.\nAttach a clip to a campaign with /add <url> <campaign>, and define campaigns (rate per 1K views, min views, max payout, platforms) in the autopost config on the laptop.";
 
+// Facebook posting can be switched off on the laptop (facebook_enabled): then it is hidden everywhere
+export const fbOn = (snap) => !(snap && snap.facebook && snap.facebook.enabled === false);
+
 export const COMMANDS = {
   async views(env, args, now, deps = defaults) {
-    const { posts } = await load(env, now);
+    const { snap, posts } = await load(env, now);
     const live = recent(posts, now, 3 * DAY).filter((p) => p.youtube_id);
     if (live.length) {
       try {
@@ -69,12 +72,9 @@ export const COMMANDS = {
     const sum = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0);
     const week = recent(posts, now, 7 * DAY);
     const day = week.filter((p) => istDay(postedAt(p)) === istDay(now));
-    const out = [
-      "Views (clips posted today / last 7 days)",
-      `YouTube: ${n(sum(day, "yt"))} / ${n(sum(week, "yt"))}`,
-      `Instagram: ${n(sum(day, "ig"))} / ${n(sum(week, "ig"))}`,
-      `Facebook: ${n(sum(day, "fb"))} / ${n(sum(week, "fb"))}`,
-    ];
+    // plain words: "13 / 13" read like a score (user, 2026-11-24)
+    const line = (name, k) => `${name}: ${n(sum(day, k))} views on today's clips · ${n(sum(week, k))} over the last 7 days`;
+    const out = ["👀 Views", line("YouTube", "yt"), line("Instagram", "ig"), ...(fbOn(snap) ? [line("Facebook", "fb")] : [])];
     // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");
@@ -84,7 +84,7 @@ export const COMMANDS = {
 
   async top(env, args, now) {
     const span = /24h/i.test(args) ? 1 : 7;
-    const { posts } = await load(env, now);
+    const { snap, posts } = await load(env, now);
     const best = recent(posts, now, span * DAY).sort((a, b) => total(b) - total(a)).slice(0, 5);
     const label = span === 1 ? "24h" : "7 days";
     if (!best.length) return `No posts in the last ${label}.`;
@@ -92,7 +92,7 @@ export const COMMANDS = {
       [`${i + 1}. ${p.title || p.clip} - ${n(total(p))} views`,
         `   YouTube ${n(p.yt)}${p.youtube_id ? ` ${ytLink(p.youtube_id)}` : ""}`,
         `   Instagram ${n(p.ig)}${p.instagram_link ? ` ${p.instagram_link}` : ""}`,
-        `   Facebook ${n(p.fb)}`].join("\n"))].join("\n");
+        ...(fbOn(snap) ? [`   Facebook ${n(p.fb)}`] : [])].join("\n"))].join("\n");
   },
 
   async report(env, args, now) {

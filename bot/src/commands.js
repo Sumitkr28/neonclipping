@@ -28,7 +28,8 @@ function ago(iso, now) {
 }
 
 // token / permission problems the laptop reported (snapshot.<platform>.error)
-export const problems = (snap) => [["YouTube", snap.youtube], ["Instagram", snap.instagram], ["Facebook", snap.facebook]]
+export const problems = (snap) => [["YouTube", snap.youtube], ["Instagram", snap.instagram],
+  ...(snap.facebook && snap.facebook.enabled === false ? [] : [["Facebook", snap.facebook]])]
   .filter(([, x]) => x && x.error).map(([name, x]) => (String(x.error).startsWith(name) ? String(x.error) : `${name}: ${x.error}`));
 
 async function status(env, now) {

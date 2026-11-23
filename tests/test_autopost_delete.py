@@ -74,3 +74,12 @@ class ParseTimes(unittest.TestCase):
     def test_parse_accepts_javascript_milliseconds(self):
         self.assertEqual(autopost._iso(autopost._parse("2026-11-23T02:00:41.124Z")), "2026-11-23T02:00:41Z")
         self.assertEqual(autopost._iso(autopost._parse("2026-11-23T02:00:00Z")), "2026-11-23T02:00:00Z")
+
+
+class CreditHandle(unittest.TestCase):
+    def test_credit_prefers_the_handle(self):
+        self.assertEqual(autopost._credit({"channel": "MrBeast Gaming", "handle": "@MrBeastGaming"}), "@MrBeastGaming")
+        self.assertEqual(autopost._credit({"channel": "MrBeast Gaming"}), "MrBeast Gaming")
+        c = autopost.Clip("a", "j", "Big jump", "hook", 1, 0, 1, True)
+        self.assertIn("Credit: @MrBeastGaming", autopost.youtube_description(c, "@MrBeastGaming", autopost.DEFAULT_CONFIG))
+        self.assertIn("#mrbeastgaming", autopost.youtube_description(c, "@MrBeastGaming", autopost.DEFAULT_CONFIG))

@@ -220,3 +220,13 @@ test("test_summary_shows_pc_storage_from_the_last_sync", async () => {
   const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
   assert.match(sent.at(-1), /PC storage \(laptop's last check\): C: 34\.9\/232 GB free · D: 565\/931 GB free/);
 });
+
+test("test_views_wording_and_facebook_hidden_when_off", async () => {
+  const e = mkEnv();
+  await put(e, "snapshot", { facebook: { enabled: false }, posts: [] });
+  const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } });
+  assert.match(v, /YouTube: 0 views on today's clips · 0 over the last 7 days/);
+  assert.doesNotMatch(v, /Facebook/);
+  await put(e, "snapshot", { posts: [] });
+  assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /Facebook: 0 views/);
+});
