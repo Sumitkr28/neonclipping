@@ -61,9 +61,10 @@ class Page:
         import websocket
         tabs = [t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
                 if t["type"] == "page"]
-        tab = next((t for t in tabs if "studio.youtube.com" in t["url"]), tabs[0] if tabs else None)
-        if not tab:
-            raise StudioError("the Studio Chrome has no open tab")
+        tab = next((t for t in tabs if "studio.youtube.com" in t["url"]), None)
+        if not tab:  # never borrow another tab: the mythology maker drives its own Gemini tab in this Chrome
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT")
+            tab = json.load(urllib.request.urlopen(req, timeout=10))
         self.ws, self.n = websocket.create_connection(tab["webSocketDebuggerUrl"], timeout=90,
                                                       suppress_origin=True), 0
 
@@ -191,6 +192,9 @@ def close_chrome(port: int = PORT) -> bool:
     """Close the Studio Chrome (user: close the browser when the task is done). False if it was not running."""
     if not _port_open(port):
         return False
+    tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
+    if any("gemini.google.com" in t.get("url", "") for t in tabs):
+        return False  # a mythology Short is being made in this browser right now: leave it open
     import websocket
     url = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=5))["webSocketDebuggerUrl"]
     ws = websocket.create_connection(url, timeout=10, suppress_origin=True)

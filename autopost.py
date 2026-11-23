@@ -1840,7 +1840,13 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
     day = now.astimezone(IST).date().isoformat()
     try:
         myth = myth or __import__("autopost_myth")
-        out = myth.make_daily_short(home, data, config["gemini_models"])
+        try:
+            out = myth.make_daily_short(home, data, config["gemini_models"])
+        finally:
+            try:  # user's choice: no browser left open after the task
+                __import__("autopost_studio").close_chrome()
+            except Exception:
+                pass
         h, mi = (int(x) for x in (config.get("mythology") or {}).get("time_ist", "19:00").split(":"))
         pub = now.astimezone(IST).replace(hour=h, minute=mi, second=0, microsecond=0)
         if pub - now < timedelta(minutes=30):

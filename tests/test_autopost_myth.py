@@ -1,0 +1,220 @@
+import base64
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import autopost_gemini as G
+import autopost_myth as M
+import autopost_studio
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRATCH = ROOT / "data" / "myth" / "tests"  # git-ignored, on D: like everything else
+FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+HINDI = "कैलाश पर्वत पर भगवान शिव गहरे ध्यान में लीन थे। तभी एक अद्भुत घटना हुई!"
+
+
+def story_answer(**over):
+    a = {"episode": "Ganesha circles his parents", "title": "जब गणेश जी ने जीत लिया ब्रह्मांड! 😱 Lord Ganesha",
+         "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts"],
+         "characters": "Ganesha: elephant head, golden skin, red dhoti.",
+         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI} for n in range(3)]}
+    a.update(over)
+    return a
+
+
+def reply(answer):
+    return json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]}).encode()
+
+
+class Http:
+    def __init__(self, *bodies):
+        self.bodies, self.reqs = list(bodies), []
+
+    def __call__(self, req):
+        self.reqs.append(json.loads(req.data))
+        return self.bodies.pop(0) if len(self.bodies) > 1 else self.bodies[0]
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.home = self.dir / "autopost"
+        self.home.mkdir()
+        (self.home / "gemini_key.txt").write_text("k", encoding="utf-8")
+
+
+class StoryTest(Temp):
+    def test_valid_story_is_parsed(self):
+        s = M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())))
+        self.assertEqual(len(s["scenes"]), 3)
+        self.assertTrue(all(M.DEVANAGARI.search(x["narration"]) for x in s["scenes"]))
+        self.assertEqual(s["tags"][:3], ["#ganesha", "#bhakti", "#shorts"])
+        self.assertGreaterEqual(len(s["tags"]), 5)
+        self.assertIn("Ganesha: elephant head", M.clip_prompt(s, s["scenes"][0]))  # same look in every clip
+        self.assertTrue(M.hook_of(s["title"]).startswith("जब गणेश"))
+
+    def test_bad_stories_fall_through_to_the_next_model(self):
+        bad = [story_answer(scenes=story_answer()["scenes"][:2]),
+               story_answer(scenes=[{"video": "x", "narration": "English only"}] * 3),
+               story_answer(title="जब " + "बहुत " * 30),
+               story_answer(title="An English title")]
+        for answer in bad:
+            with self.subTest(answer=answer["title"][:20]):
+                with self.assertRaises(G.GeminiError):
+                    M.write_story(self.home, ["m1"], [], http=Http(reply(answer)))
+        http = Http(reply(bad[0]), reply(story_answer()))
+        self.assertEqual(len(M.write_story(self.home, ["m1", "m2"], [], http=http)["scenes"]), 3)
+
+    def test_history_avoids_repeats(self):
+        recent = ["Ganesha circles his parents", "Hanuman lifts the mountain"]
+        http = Http(reply(story_answer()), reply(story_answer(episode="Shiva drinks the poison")))
+        s = M.write_story(self.home, ["m1", "m2"], recent, http=http)
+        self.assertEqual(s["episode"], "Shiva drinks the poison")
+        self.assertIn("Hanuman lifts the mountain", http.reqs[0]["contents"][0]["parts"][0]["text"])
+
+    def test_daily_run_passes_and_records_history(self):
+        seen = []
+
+        def story_fn(home, models, recent):
+            seen.append(list(recent))
+            raise M.MythError("stop here")
+
+        root = self.dir / "myth"
+        root.mkdir()
+        (root / "history.json").write_text(json.dumps([{"episode": "Old one"}]), encoding="utf-8")
+        with self.assertRaises(M.MythError):
+            M.make_daily_short(self.home, self.dir, ["m"], story_fn=story_fn)
+        self.assertEqual(seen, [["Old one"]])
+
+
+class FakePage:
+    """The Gemini videos page: opens in Landscape; after Send, the reply carries `text` and maybe a video."""
+
+    def __init__(self, text="", clip=b"", href=M.VIDEOS_URL):
+        self.state = {"href": href, "signIn": False, "dialog": None, "box": True, "videos": True,
+                      "aspect": "Aspect ratio, Landscape (16:9)", "format": "Format"}
+        self.text, self.clip, self.log = text, clip, []
+
+    def send(self, method, **params):
+        self.log.append(method)
+        return {}
+
+    def eval(self, js, arg=None):
+        if js == M.STATE:
+            return dict(self.state)
+        if js == M.CLICK_OPTION and arg == "Portrait":
+            self.state["aspect"] = "Aspect ratio, Portrait (9:16)"
+        if js == M.CLICK_LABEL and arg == "^Send message$":
+            self.log.append(("send", self.state["aspect"]))
+        if js == M.BOX_TEXT:
+            return "x" * 40
+        if js == M.RESULT:
+            sent = any(isinstance(x, tuple) for x in self.log)
+            return {"href": "https://gemini.google.com/app/1", "responses": int(sent), "text": self.text if sent else "",
+                    "src": "https://contribution.usercontent.google.com/download?x" if sent and self.clip else ""}
+        if js == autopost_studio.FETCH:
+            return base64.b64encode(self.clip).decode()
+        return True
+
+
+def synth(path: Path, size: str, seconds: float, audio=True):
+    lavfi = ["-f", "lavfi", "-i", f"testsrc=size={size}:rate=30:duration={seconds}"]
+    if audio:
+        lavfi += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *lavfi, "-c:v", "libx264", "-preset", "ultrafast",
+                    "-pix_fmt", "yuv420p", *(["-c:a", "aac"] if audio else []), "-shortest", str(path)], check=True)
+
+
+def tone(path: Path, seconds: float):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=220:duration={seconds}",
+                    "-ar", "24000", "-ac", "1", str(path)], check=True)
+
+
+class ClipTest(Temp):
+    def run_clip(self, page, wait=60):
+        return M.gemini_clip("A long enough scene prompt", self.dir / "scene_1.mp4", page=page,
+                             sleep=lambda s: None, wait=wait)
+
+    def test_limit_message_raises_and_keeps_the_story(self):
+        page = FakePage(text="You've reached your video generation limit for today. Try again tomorrow.")
+        with self.assertRaises(M.MythError) as e:
+            self.run_clip(page)
+        self.assertIn("limit", str(e.exception))
+        self.assertTrue(e.exception.resume)
+        self.assertIn(("send", "Aspect ratio, Portrait (9:16)"), page.log)  # Portrait picked before sending
+
+    def test_signed_out_raises(self):
+        with self.assertRaises(M.MythError) as e:
+            self.run_clip(FakePage(href="https://accounts.google.com/signin"))
+        self.assertIn("signed out", str(e.exception))
+
+    def test_refusal_is_not_resumed(self):
+        with self.assertRaises(M.MythError) as e:
+            self.run_clip(FakePage(text="I can't generate that video."))
+        self.assertFalse(e.exception.resume)
+
+    @unittest.skipUnless(FFMPEG, "ffmpeg missing")
+    def test_portrait_clip_is_saved_and_landscape_rejected(self):
+        portrait, landscape = self.dir / "p.mp4", self.dir / "l.mp4"
+        synth(portrait, "720x1280", 1)
+        synth(landscape, "1280x720", 1)
+        out = self.run_clip(FakePage(text="Your video is ready!", clip=portrait.read_bytes()))
+        self.assertEqual(M._probe(out)["height"], 1280)
+        with self.assertRaises(M.MythError) as e:
+            self.run_clip(FakePage(text="Your video is ready!", clip=landscape.read_bytes()))
+        self.assertIn("landscape", str(e.exception))
+
+    def test_video_limit_stops_the_daily_run_before_assembly(self):
+        story = M.parse_story(story_answer())
+        tts_calls = []
+
+        def limited(prompt, out):
+            raise M.MythError("Gemini video limit: try again tomorrow")
+
+        def tts(text, out):
+            tts_calls.append(text)
+            out.write_bytes(b"RIFF")
+
+        with self.assertRaises(M.MythError):
+            M.make_daily_short(self.home, self.dir, ["m"], story_fn=lambda *a: story, video_fn=limited, tts_fn=tts)
+        run = M._pending(self.dir / "myth")
+        self.assertTrue((run / "story.json").exists())  # resumed next time, no new story
+        self.assertEqual(len(tts_calls), 3)
+
+
+@unittest.skipUnless(FFMPEG, "ffmpeg missing")
+class AssemblyTest(Temp):
+    def test_daily_short_is_assembled_and_cleaned(self):
+        story = M.parse_story(story_answer())
+        said = [2.0, 2.5, 3.0]
+        made = []
+
+        def video(prompt, out):
+            made.append(prompt)
+            synth(out, "1080x1920", 3, audio=len(made) != 2)  # scene 2 has no sound of its own
+
+        def tts(text, out):
+            tone(out, said[len(list(out.parent.glob("voice_*.wav")))])
+
+        r = M.make_daily_short(self.home, self.dir, ["m"], story_fn=lambda *a: story, video_fn=video, tts_fn=tts)
+        info = M._probe(r["video"])
+        self.assertEqual((info["width"], info["height"]), (1080, 1920))
+        self.assertTrue(info["audio"])
+        self.assertAlmostEqual(info["duration"], sum(said) + 3 * M.PAD, delta=0.35)
+        self.assertEqual([p.name for p in r["video"].parent.iterdir()], ["final.mp4"])
+        self.assertEqual(r["title"], story["title"])
+        self.assertEqual(r["episode"], "Ganesha circles his parents")
+        hist = json.loads((self.dir / "myth" / "history.json").read_text(encoding="utf-8"))
+        self.assertEqual(hist[-1]["episode"], "Ganesha circles his parents")
+        self.assertIsNone(M._pending(self.dir / "myth"))
+
+
+if __name__ == "__main__":
+    unittest.main()

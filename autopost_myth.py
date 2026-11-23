@@ -1,0 +1,479 @@
+"""One ~30 s Hindi mythology YouTube Short a day, hands-off.
+
+Gemini (API key) writes a 3-scene episode, the user's Gemini app (AI Pro, in the Studio Chrome over DevTools,
+in a tab of our own) makes one 10 s portrait clip per scene, Gemini TTS narrates each scene in Hindi, and ffmpeg
+joins it all into data/myth/<run>/final.mp4 with Hindi captions and a yellow hook. Uploading is the caller's job.
+
+A run that stops halfway (a video limit, a sign-in) keeps its story and finished clips, and the next call resumes
+it, so scarce video quota is never spent twice on the same scene.
+"""
+import base64
+import json
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+import autopost_gemini as G
+import autopost_studio
+import encoders
+
+SCENES = 3
+TITLE_MAX = 70  # asked for ~60
+RECENT = 80  # past episodes shown to Gemini
+PAD = 0.5  # seconds of picture after each narration line
+W, H = 1080, 1920
+HOOK_SECONDS = 2.5
+CLIP_VOLUME = 0.18  # the clip's own sound under the narration
+DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+
+TTS_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
+TTS_VOICE = "Charon"
+TTS_STYLE = "[deep, calm, reverent storyteller voice]"  # an audio tag: a plain instruction gets read out loud
+
+VIDEOS_URL = "https://gemini.google.com/videos"
+WAIT_VIDEO = 900  # seconds per clip: Gemini says it can take a few minutes
+POLL = 10
+PROGRESS = re.compile(r"generating your video|take a few minutes|check back|video is ready", re.I)  # as seen 2026-11
+LIMIT_WORDS = re.compile(r"limit|quota|try again (later|tomorrow|in)|come back (later|tomorrow)|upgrade", re.I)
+
+_S = {"type": "STRING"}
+STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description", "hashtags", "characters", "scenes"],
+                "properties": {"episode": _S, "title": _S, "description": _S, "characters": _S,
+                               "hashtags": {"type": "ARRAY", "items": _S},
+                               "scenes": {"type": "ARRAY", "items": {
+                                   "type": "OBJECT", "required": ["video", "narration"],
+                                   "properties": {"video": _S, "narration": _S}}}}}
+CLIP_STYLE = ("Vertical 9:16 portrait video. Cinematic, epic, devotional Indian mythology art style, rich colours, "
+              "divine glow, smooth camera. No text, letters, captions or watermarks on screen. No blood or gore.")
+
+
+class MythError(Exception):
+    def __init__(self, message, resume=True):
+        super().__init__(message)
+        self.resume = resume  # False: this story can't be made (e.g. Gemini refused it); start a new one next time
+
+
+# ---------- 1. story ----------
+
+def _story_prompt(recent: list[str]) -> str:
+    return "\n".join([
+        "You write one ~30-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        "Pick ONE short, authentic, well-known episode from the Puranas, the Ramayana or the Mahabharata (for example "
+        "about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, Bhishma) and "
+        "tell it faithfully to the scriptures: no invented events, no disputed or controversial claims.",
+        "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
+        "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
+        f"Exactly {SCENES} scenes that tell the episode with a beginning, a peak and an ending.",
+        "The first narration line must hook the viewer in the first 2 seconds (a surprising fact or a dramatic moment).",
+        "Fields:",
+        "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
+        f"- title: Hindi YouTube title in Devanagari, max 60 characters, ending with one emoji and a short English "
+        "part, in this style: 'जब कार्तिकेय ने ब्रह्मा जी को बना दिया था बंदी! 😱 Lord Kartikeya'. True to the story.",
+        "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
+        "question; separate the lines with \\n. No hashtags here.",
+        "- hashtags: 5-8 hashtags, e.g. #mahadev #hindumythology #sanatandharma #bhakti #shorts.",
+        "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
+        "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
+        "each deity looks the same in every clip. It is added to every clip prompt.",
+        "- scenes[].video: English prompt for a 10-second vertical clip: setting, action, camera movement, lighting, "
+        "mood. Name the characters (their look comes from 'characters'). No text on screen, no blood or gore.",
+        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 15-18 words "
+        "(about 9 seconds when spoken slowly).",
+        "Reply with JSON only."])
+
+
+def _tag(t: str) -> str:
+    t = re.sub(r"\s+", "", str(t)).lstrip("#")
+    return f"#{t}" if t else ""
+
+
+def parse_story(answer: dict, recent=()) -> dict:
+    """The validated story, or ValueError (autopost_gemini then tries the next model)."""
+    scenes = answer.get("scenes") or []
+    if len(scenes) != SCENES:
+        raise ValueError(f"{len(scenes)} scenes, not {SCENES}")
+    scenes = [{"video": str(s.get("video") or "").strip(), "narration": str(s.get("narration") or "").strip()}
+              for s in scenes]
+    if not all(s["video"] and DEVANAGARI.search(s["narration"]) for s in scenes):
+        raise ValueError("a scene lacks a video prompt or a Hindi narration line")
+    title, episode = str(answer.get("title") or "").strip(), str(answer.get("episode") or "").strip()
+    if not DEVANAGARI.search(title) or len(title) > TITLE_MAX:
+        raise ValueError("title is not Hindi or is too long")
+    if not episode or episode.casefold() in {r.casefold() for r in recent}:
+        raise ValueError("episode missing or already used")
+    tags = list(dict.fromkeys(filter(None, map(_tag, answer.get("hashtags") or []))))[:8]
+    for t in ("#hindumythology", "#sanatandharma", "#shorts"):
+        if len(tags) < 5 and t not in tags:
+            tags.append(t)
+    return {"episode": episode, "title": title, "description": str(answer.get("description") or "").strip(),
+            "tags": tags, "characters": str(answer.get("characters") or "").strip(), "scenes": scenes}
+
+
+def write_story(home: Path, models: list[str], recent: list[str], http=None) -> dict:
+    return G._run(home, _story_prompt(recent), models, http, schema=STORY_SCHEMA, timeout=120,
+                  parse=lambda a: parse_story(a, recent))[0]
+
+
+def clip_prompt(story: dict, scene: dict) -> str:
+    return f"{scene['video']}\nCharacters: {story['characters']}\n{CLIP_STYLE}"
+
+
+# ---------- 2. clips from the Gemini app ----------
+
+class Tab(autopost_studio.Page):
+    """A tab of our own in the Studio Chrome (another process may drive the Studio tab at the same time)."""
+
+    def __init__(self, port: int = autopost_studio.PORT):
+        import websocket
+        base = f"http://127.0.0.1:{port}/json"
+        try:
+            t = json.load(urllib.request.urlopen(urllib.request.Request(f"{base}/new?about:blank", method="PUT"),
+                                                 timeout=10))
+        except urllib.error.HTTPError:  # older Chrome: GET
+            t = json.load(urllib.request.urlopen(f"{base}/new?about:blank", timeout=10))
+        self.close_url = f"{base}/close/{t['id']}"
+        self.ws = websocket.create_connection(t["webSocketDebuggerUrl"], timeout=90, suppress_origin=True)
+        self.n = 0
+
+    def close(self):
+        try:
+            self.ws.close()
+        finally:
+            try:
+                urllib.request.urlopen(self.close_url, timeout=10).read()
+            except OSError:
+                pass
+
+
+STATE = """(() => {
+  const btn = re => [...document.querySelectorAll('button')].find(b => re.test(b.getAttribute('aria-label') || ''));
+  const signIn = [...document.querySelectorAll('a, button')].some(e => /^sign in$/i.test((e.innerText || '').trim()));
+  const dialog = document.querySelector('mat-dialog-container');
+  const aspect = btn(/^Aspect ratio/), format = btn(/^Format/) ||
+    [...document.querySelectorAll('button')].find(b => (b.innerText || '').trim() === 'Format');
+  return {href: location.href, signIn, dialog: dialog ? dialog.innerText.trim().slice(0, 300) : null,
+          box: !!document.querySelector('div[role=textbox]'), videos: !!btn(/^Deselect Videos/),
+          aspect: aspect ? aspect.getAttribute('aria-label') : null,
+          format: format ? (format.getAttribute('aria-label') || 'Format') : null}; })()"""
+CLICK_DIALOG = """(() => { const b = [...document.querySelectorAll('mat-dialog-container button')]
+  .find(e => /^(try it|got it|ok|close|continue|no thanks|not now|dismiss)$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim()));
+  if (b) b.click(); return !!b; })()"""
+CLICK_LABEL = """((re) => { const b = [...document.querySelectorAll('button')]
+  .find(e => new RegExp(re).test(e.getAttribute('aria-label') || '') || new RegExp(re).test((e.innerText || '').trim()));
+  if (!b) return false; b.click(); return true; })"""
+SELECT_VIDEOS = """(() => { const b = [...document.querySelectorAll('button')].find(e => (e.innerText || '').trim() === 'Videos'
+  && !/^Deselect/.test(e.getAttribute('aria-label') || '')); if (b) b.click(); return !!b; })()"""
+CLICK_OPTION = """((label) => { const o = [...document.querySelectorAll('[role=menuitemradio]')]
+  .find(e => (e.getAttribute('aria-label') || '').startsWith(label)); if (!o) return false; o.click(); return true; })"""
+TYPE_BOX = """(() => { const t = document.querySelector('div[role=textbox]'); if (!t) return false; t.focus();
+  document.execCommand('selectAll'); document.execCommand('delete'); return document.activeElement === t; })()"""
+BOX_TEXT = "(document.querySelector('div[role=textbox]') || {}).innerText || ''"
+RESULT = """(() => { const r = [...document.querySelectorAll('model-response')].pop();
+  const v = r && r.querySelector('generated-video video, video');
+  return {href: location.href, responses: document.querySelectorAll('model-response').length,
+          src: v ? (v.currentSrc || v.src || '') : '', text: r ? r.innerText.trim().slice(0, 400) : ''}; })()"""
+
+
+def _probe(path: Path) -> dict:
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration",
+                        "-of", "json", str(path)], capture_output=True, text=True)
+    if r.returncode:
+        raise MythError(f"unreadable media {path.name}: {r.stderr.strip()[-200:]}")
+    j = json.loads(r.stdout)
+    v = next((s for s in j.get("streams", []) if s.get("codec_type") == "video"), {})
+    return {"duration": float(j.get("format", {}).get("duration") or 0), "width": v.get("width") or 0,
+            "height": v.get("height") or 0, "audio": any(s.get("codec_type") == "audio" for s in j.get("streams", []))}
+
+
+def _wait(page, check, what: str, tries: int = 30, sleep=time.sleep):
+    for _ in range(tries):
+        out = check()
+        if out:
+            return out
+        sleep(1)
+    raise MythError(f"Gemini page: {what}")
+
+
+def _ready(page, sleep) -> dict:
+    """The /videos page, signed in, intro dialogs closed, with the Videos tool, Portrait and Video format set."""
+    page.send("Page.navigate", url=VIDEOS_URL)
+    sleep(3)
+    for _ in range(40):
+        s = page.eval(STATE) or {}
+        if "accounts.google.com" in s.get("href", "") or s.get("signIn"):
+            raise MythError("the Studio Chrome is signed out of Gemini: open it and sign in again")
+        if s.get("dialog"):
+            if LIMIT_WORDS.search(s["dialog"]):
+                raise MythError(f"Gemini video limit: {s['dialog'][:200]}")
+            page.eval(CLICK_DIALOG)
+        elif s.get("box") and s.get("aspect"):
+            break
+        sleep(1.5)
+    else:
+        raise MythError("the Gemini videos page did not load (no prompt box / aspect button)")
+    for _ in range(2):  # the Videos tool is usually on by itself a moment after load
+        if (page.eval(STATE) or {}).get("videos"):
+            break
+        sleep(2)
+    else:
+        page.eval(SELECT_VIDEOS)
+        _wait(page, lambda: (page.eval(STATE) or {}).get("videos"), "no 'Videos' tool", 10, sleep)
+    # The aspect ratio resets to Landscape on every load: pick Portrait each time and check it took.
+    for _ in range(3):
+        if "Portrait" in ((page.eval(STATE) or {}).get("aspect") or ""):
+            break
+        page.eval(CLICK_LABEL, "^Aspect ratio")
+        sleep(1)
+        page.eval(CLICK_OPTION, "Portrait")
+        sleep(1)
+    s = page.eval(STATE) or {}
+    if "Portrait" not in (s.get("aspect") or ""):
+        raise MythError(f"could not switch Gemini to Portrait (button says {s.get('aspect')!r})")
+    if s.get("format") and "Video" not in s["format"]:
+        page.eval(CLICK_LABEL, "^Format")
+        sleep(1)
+        page.eval(CLICK_OPTION, "Video")
+        sleep(1)
+        page.send("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    return page.eval(STATE) or {}
+
+
+def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = WAIT_VIDEO) -> Path:
+    """Have the user's Gemini app make one portrait clip for `prompt` and save the MP4 at `out`."""
+    own = page is None
+    if own:
+        try:
+            autopost_studio.ensure_chrome()
+            page = Tab()
+        except (autopost_studio.StudioError, OSError) as e:
+            raise MythError(f"the Studio Chrome is not reachable: {e}") from None
+    try:
+        page.send("Page.setWebLifecycleState", state="active")  # the window is minimised: keep the tab running
+        s = _ready(page, sleep)
+        if "Portrait" not in (s.get("aspect") or ""):
+            raise MythError("Gemini lost the Portrait setting before submitting")
+        if not page.eval(TYPE_BOX):
+            raise MythError("could not focus Gemini's prompt box")
+        page.send("Input.insertText", text=prompt)
+        sleep(1)
+        if len((page.eval(BOX_TEXT) or "").strip()) < 20:
+            raise MythError("the prompt did not reach Gemini's prompt box")
+        before = (page.eval(RESULT) or {}).get("responses", 0)
+        if not page.eval(CLICK_LABEL, "^Send message$"):
+            raise MythError("no 'Send message' button on the Gemini page")
+        r, odd, started = {}, 0, time.monotonic()
+        while time.monotonic() - started < wait:
+            sleep(POLL)
+            r = page.eval(RESULT) or {}
+            if "accounts.google.com" in r.get("href", ""):
+                raise MythError("the Studio Chrome is signed out of Gemini: open it and sign in again")
+            if r.get("src"):
+                break
+            text = r.get("text", "") if r.get("responses", 0) > before else ""
+            if LIMIT_WORDS.search(text):
+                raise MythError(f"Gemini video limit: {text[:200]}")
+            odd = odd + 1 if text and not PROGRESS.search(text) else 0
+            if odd >= 6:  # a minute of a reply that is neither progress nor a video: Gemini declined
+                raise MythError(f"Gemini did not make the clip: {text[:200]}", resume=False)
+        else:
+            raise MythError(f"Gemini sent no video within {wait // 60} minutes")
+        data = base64.b64decode(page.eval(autopost_studio.FETCH, r["src"]) or "")
+        if len(data) < 50_000:
+            raise MythError(f"the downloaded clip is too small ({len(data)} bytes)")
+        part = out.with_suffix(".part.mp4")
+        part.write_bytes(data)
+        info = _probe(part)
+        if not info["width"] or info["width"] >= info["height"]:
+            part.unlink()
+            raise MythError(f"Gemini made a landscape clip ({info['width']}x{info['height']}), not portrait")
+        part.replace(out)
+        return out
+    except autopost_studio.StudioError as e:
+        raise MythError(f"Gemini page: {e}") from None
+    finally:
+        if own:
+            page.close()
+
+
+# ---------- 3. narration ----------
+
+def gemini_tts(home: Path, text: str, out: Path, http=None) -> Path:
+    """Hindi narration of `text` as a WAV at `out` (Gemini TTS, the same free key)."""
+    key = G.load_key(home)
+    if not key:
+        raise MythError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
+    body = json.dumps({"contents": [{"parts": [{"text": f"{TTS_STYLE} {text}"}]}],
+                       "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
+                           "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}}}}).encode()
+    last = ""
+    for model in TTS_MODELS:
+        req = urllib.request.Request(G.ENDPOINT.format(model=model), data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            raw = http(req) if http else G._default_http(req, 120)
+            part = json.loads(raw)["candidates"][0]["content"]["parts"][0]["inlineData"]
+            audio, mime = base64.b64decode(part["data"]), part.get("mimeType", "")
+        except urllib.error.HTTPError as e:
+            last = f"{model}: HTTP {e.code}"
+            continue
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+            last = f"{model}: {e}"
+            continue
+        if audio[:4] == b"RIFF":
+            out.write_bytes(audio)
+        else:  # headerless 16-bit mono PCM, e.g. audio/L16;rate=24000
+            pcm = out.with_suffix(".pcm")
+            pcm.write_bytes(audio)
+            rate = (re.search(r"rate=(\d+)", mime) or [0, "24000"])[1]
+            r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "s16le", "-ar", rate, "-ac", "1", "-i", str(pcm),
+                                str(out)], capture_output=True, text=True)
+            pcm.unlink(missing_ok=True)
+            if r.returncode:
+                raise MythError(f"could not convert the narration: {r.stderr[-200:]}")
+        return out
+    raise MythError(f"Gemini TTS failed ({last})")
+
+
+# ---------- 4. assembly ----------
+
+def _ass_text(t: str) -> str:
+    return re.sub(r"\s+", " ", t.replace("\\", "").replace("{", "(").replace("}", ")")).strip()
+
+
+def _stamp(t: float) -> str:
+    cs = int(round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def hook_of(title: str) -> str:
+    """The first words of the title (up to its first !/?/|), at most 10 words."""
+    head = re.split(r"[!?|।]", title)[0]
+    words = [w for w in head.split() if DEVANAGARI.search(w) or w.isalnum()]
+    return " ".join(words[:10])
+
+
+def subtitles(lines: list[tuple[float, float, str]], hook: str) -> str:
+    """ASS: big yellow hook up top for the first seconds, white Hindi lines in the lower middle."""
+    out = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
+           "[V4+ Styles]",
+           "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,"
+           "Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,"
+           "MarginV,Encoding",
+           "Style: Cap,Nirmala UI,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,90,90,"
+           "560,1",
+           "Style: Hook,Nirmala UI,96,&H0000FFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,3,8,80,80,"
+           "330,1", "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text"]
+    if hook:
+        out.append(f"Dialogue: 1,{_stamp(0)},{_stamp(HOOK_SECONDS)},Hook,,0,0,0,,{{\\fad(0,250)}}{_ass_text(hook)}")
+    out += [f"Dialogue: 0,{_stamp(a)},{_stamp(b)},Cap,,0,0,0,,{_ass_text(t)}" for a, b, t in lines]
+    return "\n".join(out) + "\n"
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in (p.strip() for p in re.split(r"(?<=[।!?.|])\s+", text)) if s] or [text]
+
+
+def assemble(run: Path, clips: list[Path], voices: list[Path], narrations: list[str], hook: str) -> Path:
+    """final.mp4: each clip cut to its narration (+PAD), clip sound low under the voice, captions and hook burnt in."""
+    inputs, chains, lines, at = [], [], [], 0.0
+    infos = [_probe(c) for c in clips]
+    for c, v in zip(clips, voices):
+        inputs += ["-i", str(c.resolve()), "-i", str(v.resolve())]
+    for n, (info, voice, text) in enumerate(zip(infos, voices, narrations)):
+        said = _probe(voice)["duration"]
+        length = said + PAD
+        cv, va = 2 * n, 2 * n + 1
+        chains.append(f"[{cv}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30,"
+                      f"tpad=stop_mode=clone:stop_duration={length:.2f},trim=duration={length:.3f},"
+                      f"setpts=PTS-STARTPTS[v{n}]")
+        voice_chain = f"[{va}:a]aresample=48000,aformat=channel_layouts=stereo,apad"
+        if info["audio"]:
+            chains.append(f"[{cv}:a]aresample=48000,aformat=channel_layouts=stereo,volume={CLIP_VOLUME},apad[c{n}]")
+            chains.append(f"{voice_chain}[n{n}]")
+            chains.append(f"[n{n}][c{n}]amix=inputs=2:duration=first:normalize=0,"
+                          f"atrim=duration={length:.3f},asetpts=PTS-STARTPTS[a{n}]")
+        else:
+            chains.append(f"{voice_chain},atrim=duration={length:.3f},asetpts=PTS-STARTPTS[a{n}]")
+        parts = _sentences(text)
+        total = sum(len(p) for p in parts)
+        t = at
+        for p in parts:
+            d = said * len(p) / total
+            lines.append((t, t + d, p))
+            t += d
+        at += length
+    (run / "subs.ass").write_text(subtitles(lines, hook), encoding="utf-8")
+    graph = ";".join(chains) + ";" + "".join(f"[v{n}][a{n}]" for n in range(len(clips))) + \
+        f"concat=n={len(clips)}:v=1:a=1[vc][ac];[vc]ass=subs.ass[vo]"
+    out = run / "final.mp4"
+    base = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", "[vo]", "-map", "[ac]",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-r", "30"]
+    r = None
+    for enc in encoders.h264(cq=20, x264_preset="medium"):
+        r = subprocess.run(base + enc + ["-pix_fmt", "yuv420p", "final.mp4"], cwd=str(run), capture_output=True,
+                           text=True)
+        if r.returncode == 0:
+            return out
+    raise MythError(f"ffmpeg could not assemble the Short: {r.stderr.strip()[-400:]}")
+
+
+# ---------- the daily call ----------
+
+def _history(root: Path) -> list[dict]:
+    try:
+        return json.loads((root / "history.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _pending(root: Path) -> Path | None:
+    """The newest run that stopped halfway (it still has its story.json)."""
+    runs = sorted(p.parent for p in root.glob("????????-??????/story.json"))  # run folders only
+    return runs[-1] if runs else None
+
+
+def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None, video_fn=None,
+                     tts_fn=None) -> dict:
+    """Make one finished Short (nothing is uploaded). story_fn(home, models, recent) -> story dict;
+    video_fn(prompt, out_path); tts_fn(text, out_path) writes a WAV."""
+    root = Path(data) / "myth"
+    root.mkdir(parents=True, exist_ok=True)
+    history = _history(root)
+    run = _pending(root) or root / time.strftime("%Y%m%d-%H%M%S")
+    run.mkdir(exist_ok=True)
+    story_file = run / "story.json"
+    video_fn = video_fn or gemini_clip
+    tts_fn = tts_fn or (lambda text, out: gemini_tts(home, text, out))
+    try:
+        if story_file.exists():
+            story = json.loads(story_file.read_text(encoding="utf-8"))
+        else:
+            story = (story_fn or write_story)(home, models, [h["episode"] for h in history][-RECENT:])
+            story_file.write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
+        scenes = story["scenes"]
+        voices = [run / f"voice_{n}.wav" for n in range(1, len(scenes) + 1)]
+        clips = [run / f"scene_{n}.mp4" for n in range(1, len(scenes) + 1)]
+        for s, v in zip(scenes, voices):  # cheap and quick: before spending video quota
+            if not v.exists():
+                tts_fn(s["narration"], v)
+        for s, c in zip(scenes, clips):
+            if not c.exists():
+                video_fn(clip_prompt(story, s), c)
+        final = assemble(run, clips, voices, [s["narration"] for s in scenes], hook_of(story["title"]))
+    except MythError as e:
+        if not e.resume and story_file.exists():
+            story_file.replace(run / "story.rejected.json")
+        raise
+    except (G.GeminiError, autopost_studio.StudioError, OSError) as e:
+        raise MythError(str(e)) from e
+    history.append({"episode": story["episode"], "title": story["title"], "date": date.today().isoformat()})
+    (root / "history.json").write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
+    for p in run.iterdir():
+        if p != final:
+            p.unlink(missing_ok=True)
+    return {"video": final, "title": story["title"], "description": story["description"], "tags": story["tags"],
+            "episode": story["episode"]}
