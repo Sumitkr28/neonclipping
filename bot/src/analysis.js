@@ -166,12 +166,14 @@ export const COMMANDS = {
   async trending(env, args, now, deps = defaults) {
     let c = await getJSON(env, KEYS.trending, null);
     if (!c || now - new Date(c.at) >= 6 * 3600000) {
-      const items = await deps.youtube.searchTrending(env, "GTA 6", new Date(now - DAY).toISOString());
+      // action videos of 4-20 min: long let's-plays are mostly walking, so their clips were boring (user, 24 Nov)
+      const items = await deps.youtube.searchTrending(env, "GTA 6 funny moments|fails|chase|crazy", new Date(now - 2 * DAY).toISOString());
       c = { at: now.toISOString(), items: [...items].sort((a, b) => b.views - a.views).slice(0, 8) };
       await putIfChanged(env, KEYS.trending, c);
     }
     if (!c.items.length) return "Nothing trending found.";
-    return ["Trending GTA 6, last 24h", ...c.items.map((v, i) => `${i + 1}. ${v.title} - ${v.channel} - ${n(v.views)} views\n   ${ytLink(v.id)}`)].join("\n");
+    return ["🔥 Action GTA 6 videos, last 2 days (good to clip)", ...c.items.map((v, i) => `${i + 1}. ${v.title} - ${v.channel} - ${n(v.views)} views\n   ${ytLink(v.id)}`),
+      "Send one with /add <link>. Short action videos make better clips than 1-hour let's-plays."].join("\n");
   },
 
   async clips(env, args) {

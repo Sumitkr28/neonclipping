@@ -75,12 +75,15 @@ def _error_of(raw: bytes):
         return None, None, ""
 
 
-def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=REQUEST_TIMEOUT, images=()):
-    """One model's parsed answer, or GeminiError(transient=True) when the next model should be tried."""
-    parts = [{"text": prompt}] + [{"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in images]
+def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=REQUEST_TIMEOUT, images=(),
+         media=()):
+    """One model's parsed answer, or GeminiError(transient=True) when the next model should be tried.
+    `media`: video parts placed before the prompt (Gemini watches them at low resolution: ~100 tokens/second)."""
+    parts = [*media, {"text": prompt}] + [{"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in images]
     body = {"contents": [{"parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.7,
-                                 "responseSchema": schema}}
+                                 "responseSchema": schema,
+                                 **({"mediaResolution": "MEDIA_RESOLUTION_LOW"} if media else {})}}
     req = urllib.request.Request(
         ENDPOINT.format(model=model), data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key})
@@ -180,6 +183,63 @@ def pick_moments(home: Path, video_title: str, transcript: str, count: int, min_
         "TRANSCRIPT:", transcript])
     return _run(home, prompt, models, http, schema=MOMENTS_SCHEMA, timeout=240,
                 parse=lambda a: [dict(m) for m in a["moments"]])[0]
+
+
+WATCH_CHUNK = 1200  # seconds of video per request: ~110k tokens at low resolution, under the free per-minute limit
+_INT = {"type": "INTEGER"}
+WATCH_SCHEMA = {"type": "OBJECT", "required": ["moments"], "properties": {"moments": {"type": "ARRAY", "items": {
+    "type": "OBJECT", "required": ["start", "end", "title", "hook", "score"],
+    "properties": {"start": _STR, "end": _STR, "title": _STR, "hook": _STR, "score": _INT}}}}}
+RATE_SCHEMA = {"type": "OBJECT", "required": ["score", "why"], "properties": {"score": _INT, "why": _STR}}
+JUDGE = ("Judge only what is in the video: action on screen (crash, chase, fail, explosion, stunt, glitch, surprise), "
+         "a real payoff, the energy of the streamer's reaction, and whether the first 2 seconds hook. "
+         "Walking, driving around, menus, loading or talking while nothing happens on screen is boring.")
+
+
+def watch_moments(home: Path, url: str, video_title: str, duration: float, count: int, min_len: int, max_len: int,
+                  models: list[str], http=None, spoken: str = "", chunk: int = WATCH_CHUNK) -> list[dict]:
+    """Gemini WATCHES the YouTube video (picture and sound) part by part and scores every strong moment; all of
+    them, best first: [{'start','end','title','hook','score'}] (times 'HH:MM:SS' of the whole video).
+    The words alone missed what happens on screen, so the old text-only picks were often boring (user)."""
+    found = []
+    for a in range(0, max(1, int(duration)), chunk):
+        b = min(int(duration), a + chunk) if duration else a + chunk
+        prompt = "\n".join([
+            "You are a top YouTube Shorts editor for gaming channels.",
+            f'Watch this part of the video "{video_title}"' + (f" (spoken language code: {spoken})" if spoken else "")
+            + f", from {a // 3600:02d}:{a // 60 % 60:02d}:{a % 60:02d} to {b // 3600:02d}:{b // 60 % 60:02d}:{b % 60:02d}.",
+            f"Find up to {count + 1} moments that would make a gamer scrolling Shorts STOP and watch to the end. " + JUDGE,
+            f"Each moment is {min_len} to {max_len} seconds long, starts right on the action (the first second must "
+            "already be exciting) and ends just after the payoff. Fewer moments, or none, if this part is dull.",
+            "score: 1-10, honest and strict (9-10 = could go viral, 7 = good, 5 = ordinary gameplay, 3 = boring).",
+            "title: short English title, max 45 chars. hook: the on-screen opening line, English, max 6 words, "
+            "teasing the payoff without spoiling it, true to the clip.",
+            "start/end: HH:MM:SS on the video's own timeline.",
+            'Reply with JSON only: {"moments":[{"start":"HH:MM:SS","end":"HH:MM:SS","title":"...","hook":"...","score":7}]}'])
+        video = {"file_data": {"file_uri": url}, "video_metadata": {"start_offset": f"{a}s", "end_offset": f"{b}s"}}
+        found += _run(home, prompt, models, http, schema=WATCH_SCHEMA, timeout=300, media=[video],
+                      parse=lambda r: [dict(m) for m in r["moments"]])[0]
+    return sorted(found, key=lambda m: -int(m.get("score") or 0))
+
+
+def rate_clip(home: Path, clip: Path, title: str, models: list[str], http=None) -> dict:
+    """{'score': 1-10, 'why': '...'}: Gemini watches the finished Short and judges it like a viewer would."""
+    import base64
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=clip.parent) as d:  # small copy: inline video must stay under 20 MB
+        small = Path(d) / "rate.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip), "-t", "65", "-vf", "scale=-2:480", "-r", "15",
+                        "-c:v", "libx264", "-b:v", "500k", "-c:a", "aac", "-b:a", "64k", str(small)], check=True,
+                       capture_output=True, timeout=180)
+        data = base64.b64encode(small.read_bytes()).decode()
+    prompt = (f'You are a harsh judge of gaming YouTube Shorts. Watch this whole Short, titled "{title}". Would a gamer '
+              f"scrolling Shorts stop and watch it to the end? {JUDGE} score: 1-10 (7+ = worth posting, 5 = ordinary "
+              "gameplay, 3 = boring). why: one short English sentence. "
+              'Reply with JSON only: {"score": 7, "why": "..."}')
+    r = _run(home, prompt, models, http, schema=RATE_SCHEMA, timeout=180,
+             media=[{"inline_data": {"mime_type": "video/mp4", "data": data}}], parse=dict)[0]
+    return {"score": int(r["score"]), "why": str(r.get("why") or "")[:160]}
 
 
 def translate(home: Path, lines: list[tuple[str, str]], models: list[str], http=None,

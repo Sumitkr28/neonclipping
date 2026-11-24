@@ -70,7 +70,7 @@ export async function statistics(env, ids) {
 }
 
 export async function searchTrending(env, query, afterIso) {
-  const q = `/search?part=snippet&type=video&order=viewCount&maxResults=10&q=${encodeURIComponent(query)}&publishedAfter=${encodeURIComponent(afterIso)}`;
+  const q = `/search?part=snippet&type=video&order=viewCount&videoDuration=medium&maxResults=10&q=${encodeURIComponent(query)}&publishedAfter=${encodeURIComponent(afterIso)}`;
   const items = ((await api(env, q)).items || []).filter((x) => x.id && x.id.videoId);
   if (!items.length) return [];
   const views = await statistics(env, items.map((x) => x.id.videoId));

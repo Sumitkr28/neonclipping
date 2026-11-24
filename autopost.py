@@ -60,6 +60,8 @@ DEFAULT_CONFIG = {
     "instagram_per_day": 3,
     "instagram_grace_minutes": 120,
     "min_score": 0,
+    "rate_clips": False,  # the boring check: Gemini watches each finished clip; under min_clip_score is never posted
+    "min_clip_score": 7,
     "review": True,
     "youtube_enabled": True,
     "instagram_enabled": True,
@@ -256,10 +258,45 @@ def titles_on(config: dict, home: Path | None, gemini=autopost_gemini) -> bool:
     return bool(home is not None and config.get("gemini_enabled", True) and gemini.load_key(home))
 
 
+def _rating(ratings: dict, c: Clip) -> dict | None:
+    """The boring check's verdict for this clip, or for the older render it replaced."""
+    return next((ratings[x] for x in (c.id, *reversed(c.was)) if x in ratings), None)
+
+
+RESERVE_MOMENTS = 2  # extra clips per video: the next best replaces a clip that fails the boring check
+RATE_BUDGET = 240  # seconds per run for the boring check; the rest wait for the next run
+RATE_TRIES = 6  # Gemini is often overloaded: after this many failures a clip passes unrated (never blocked forever)
+
+
+def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, gemini=autopost_gemini,
+               budget: float = RATE_BUDGET, clock=time.monotonic) -> list[str]:
+    """The boring check (user, 24 Nov): Gemini watches every finished clip before it can be posted."""
+    if not config.get("rate_clips"):
+        return []
+    ratings, lines, started = state.setdefault("ratings", {}), [], clock()
+    for job_id, job in state["jobs"].items():
+        for c in job_clips(job_id, data, source_key(job)):
+            if (any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
+                    or not (data / f"{c.id}.mp4").exists()):
+                continue
+            if clock() - started >= budget:
+                return lines + ["Boring check: time budget spent, the other clips wait for the next run"]
+            title = (state.get("titles", {}).get(c.id) or {}).get("title") or c.title
+            try:
+                ratings[c.id] = gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
+                lines.append(f"Boring check: {c.id} rated {ratings[c.id]['score']}/10 ({ratings[c.id]['why']})")
+            except Exception as e:  # never let it stop posting
+                if _attempt(state, c.id, "rate") >= RATE_TRIES:
+                    ratings[c.id] = {"score": None, "why": f"not rated: {e}"}
+                lines.append(f"Boring check for {c.id} failed: {e}")
+    return lines
+
+
 def candidates(state: dict, config: dict, data: Path = DATA,
                home: Path | None = None) -> tuple[list[Clip], dict[str, str]]:
     gem = titles_on(config, home)
     titles = state.get("titles", {})
+    ratings = state.get("ratings", {}) if config.get("rate_clips") else None
     posted = _posted_clips(state)
     skipped: dict[str, str] = {}
     eligible: list[Clip] = []
@@ -273,6 +310,13 @@ def candidates(state: dict, config: dict, data: Path = DATA,
             c = dataclasses.replace(c, lang=job.get("lang", ""))
             if any(overlaps(c, p) for p in posted):
                 continue
+            if ratings is not None:  # the boring check (user): Gemini has watched the finished clip
+                r = _rating(ratings, c)
+                if r is None:
+                    continue  # not watched yet: wait, do not skip
+                if r["score"] is not None and r["score"] < config.get("min_clip_score", 7):
+                    skipped[c.id] = f"boring: Gemini rated it {r['score']}/10 ({r['why']})"
+                    continue
             if gem and c.ai:
                 t = next((titles[x] for x in (c.id, *reversed(c.was)) if x in titles), None)
                 if t is None:
@@ -291,6 +335,17 @@ def candidates(state: dict, config: dict, data: Path = DATA,
             else:
                 eligible.append(c)
     eligible.sort(key=lambda c: c.viral, reverse=True)
+    if ratings is not None:  # best-rated first; a video posts at most make.count clips, the rest stay reserves
+        eligible.sort(key=lambda c: _rating(ratings, c)["score"] or 0, reverse=True)
+        cap, room = config["make"]["count"], {}
+        for p in state["posts"].values():
+            room[p.get("job")] = room.get(p.get("job"), 0) + 1
+        top = []
+        for c in eligible:
+            if room.get(c.job, 0) < cap:
+                room[c.job] = room.get(c.job, 0) + 1
+                top.append(c)
+        eligible = top
     kept: list[Clip] = []
     seen = {norm_title(p.get("title") or "") for p in state["posts"].values()} - {""}
     for c in eligible:
@@ -881,15 +936,24 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
         return None
     english = lang.split("-")[0] in ("en", "")
     m, models = config["make"], config["gemini_models"]
+    want = m["count"] + (RESERVE_MOMENTS if config.get("rate_clips") else 0)  # reserves replace boring clips
     try:
         transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in aiparts.transcript_lines(words))
-        raw = gem.pick_moments(home, title, transcript, m["count"], m["min_len"], m["max_len"], models, spoken=lang)
+        raw = []
+        if getattr(gem, "watch_moments", None) and (vid := re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", url)):
+            try:  # Gemini WATCHES the video: the words alone missed what happens on screen (user: boring clips)
+                raw = gem.watch_moments(home, f"https://www.youtube.com/watch?v={vid.group(1)}", title, duration,
+                                        want, m["min_len"], m["max_len"], models, spoken=lang)
+            except autopost_gemini.GeminiError:
+                raw = []
+        if not raw:  # it could not: pick from the words, as before
+            raw = gem.pick_moments(home, title, transcript, want, m["min_len"], m["max_len"], models, spoken=lang)
         rank = {aiparts.parse_time(r.get("start")): n for n, r in enumerate(raw)}
         moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=12, max_len=m["max_len"] + 5)
         if not moments:
             raise autopost_gemini.GeminiError("Gemini picked no usable moments")
         moments.sort(key=lambda mo: rank.get(mo["start"], len(raw)))
-        moments = moments[:m["count"]]
+        moments = moments[:want]
         limit = (duration or float("inf")) - 1  # YouTube's duration is rounded: stay clear of the file's real end
         if english:  # YouTube's own words, only inside the moments (enough for the captions)
             english_words = [w for w in words if w["start"] < w["end"] <= limit
@@ -2381,6 +2445,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             lines.extend(ensure_titles(state, config, data, home, now, gemini))
         except Exception as e:
             log(f"Gemini titles step failed: {e!r}")
+        try:
+            lines.extend(rate_clips(state, config, data, home, gemini))
+        except Exception as e:
+            log(f"Boring check step failed: {e!r}")
         if bot_configured(home):
             try:
                 _clips_ready_events(state, config, data, home, events)
