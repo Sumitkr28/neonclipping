@@ -141,3 +141,11 @@ class MythLimitAndSample(MythStep):
         msg = autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt, now=datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc))
         self.assertIsNone(up["pub"])
         self.assertIn("SAMPLE (private", msg)
+
+
+class MythTitle(unittest.TestCase):
+    def test_title_gets_two_story_hashtags(self):
+        tags = ["#bhakti", "#ganesha", "#hindumythology", "#mahadev", "#parashurama", "#shorts"]
+        self.assertEqual(autopost.myth_title("गणेश जी का दांत? 😱 Lord Ganesha", tags),
+                         "गणेश जी का दांत? 😱 Lord Ganesha #ganesha #mahadev")
+        self.assertLessEqual(len(autopost.myth_title("x" * 99, tags)), 100)

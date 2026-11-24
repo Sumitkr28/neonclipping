@@ -1903,6 +1903,19 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
         return  # one per run: Studio's Gemini is slow
 
 
+GENERIC_MYTH_TAGS = {"shorts", "hindumythology", "sanatandharma", "bhakti", "mythology", "hindu", "viral", "trending"}
+
+
+def myth_title(title: str, tags: list[str], n: int = 2) -> str:
+    """The title plus its first `n` story-specific hashtags (user: e.g. '#ganesha #mahadev'), max 100 chars."""
+    picks = [t.lstrip("#") for t in tags if t.lstrip("#").lower() not in GENERIC_MYTH_TAGS][:n]
+    out = title.strip()
+    for t in picks:
+        if f"#{t.lower()}" not in out.lower() and len(out) + len(t) + 2 <= 100:
+            out += f" #{t}"
+    return out[:100]
+
+
 def _limit_reset(error: str, now: datetime) -> datetime | None:
     """'Gemini video limit: Limit reached · Resets 3:42 AM' -> that time (IST, next occurrence) + 5 min."""
     m = re.search(r"Resets\s+(\d{1,2}):(\d{2})\s*([AP]M)", error, re.I)
@@ -1937,7 +1950,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
             pub = None
         tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
         desc = out.get("description", "") + ("\n\n" + " ".join("#" + t for t in tags) if tags else "")
-        vid = yt.upload(home / "mythology", out["video"], out["title"][:100], desc, pub, tags,
+        vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, tags,
                         category="24", language="hi", synthetic=True)
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
         status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else ""}
