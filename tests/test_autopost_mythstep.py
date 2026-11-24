@@ -149,3 +149,20 @@ class MythTitle(unittest.TestCase):
         self.assertEqual(autopost.myth_title("गणेश जी का दांत? 😱 Lord Ganesha", tags),
                          "गणेश जी का दांत? 😱 Lord Ganesha #ganesha #mahadev")
         self.assertLessEqual(len(autopost.myth_title("x" * 99, tags)), 100)
+
+
+class OneDayAhead(MythStep):
+    def test_with_todays_short_uploaded_tomorrows_is_made(self):
+        when = datetime(2026, 11, 24, 4, 30, tzinfo=timezone.utc)  # 10:00 IST
+        st = {"myth": {"2026-11-24": {"status": "uploaded", "video_id": "V"}}}
+        self.step(when, state=st)
+        self.assertEqual(self.spawned, [["myth"]])
+        self.assertEqual(st["myth"]["2026-11-25"]["status"], "making")
+        st["myth"]["2026-11-25"]["status"] = "uploaded"
+        self.step(when + autopost.timedelta(hours=1), state=st)
+        self.assertEqual(len(self.spawned), 1)  # both ready: nothing more today
+
+    def test_target_skips_a_day_whose_time_is_too_close(self):
+        cfg = ON
+        late = datetime(2026, 11, 24, 13, 10, tzinfo=timezone.utc)  # 18:40 IST, 20 min before 19:00
+        self.assertEqual(str(autopost.myth_target({}, cfg, late)), "2026-11-25")

@@ -1848,10 +1848,13 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     if sample and any(r.get("status") == "uploaded" for r in (state.get("myth") or {}).values()):
         return  # the sample is made: waiting for the user's approval
     ist = now.astimezone(IST)
-    day = ist.date().isoformat()
     made = state.setdefault("myth", {})
     if ist.strftime("%H:%M") < m.get("prepare_from_ist", "09:00"):
         return
+    target = myth_target(state, config, now)
+    if target is None:
+        return
+    day = target.isoformat()
     rec = made.get(day)
     if rec and rec.get("retry_after"):  # Gemini's daily video limit: wait for its reset, then try again
         if now < _parse(rec["retry_after"]):
@@ -1865,6 +1868,18 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1}
     (spawn or _spawn)(["myth"])
     log(f"Mythology Short for {day}: being made")
+
+
+def myth_target(state: dict, config: dict, now: datetime):
+    """The first day (today, tomorrow) whose mythology Short is not uploaded yet and can still go out on time.
+    Once today's exists this is tomorrow, so a Short is always ready a day ahead (user's choice)."""
+    h, mi = (int(x) for x in (config.get("mythology") or {}).get("time_ist", "19:00").split(":"))
+    today = now.astimezone(IST).date()
+    for d in (today, today + timedelta(days=1)):
+        pub = datetime(d.year, d.month, d.day, h, mi, tzinfo=IST)
+        if pub - now >= timedelta(minutes=30) and ((state.get("myth") or {}).get(d.isoformat()) or {}).get("status") != "uploaded":
+            return d
+    return None
 
 
 def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, studio=None, gem=autopost_gemini,
@@ -1929,9 +1944,10 @@ def _limit_reset(error: str, now: datetime) -> datetime | None:
 
 
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
-    """Make today's mythology Short and schedule it on the mythology channel at time_ist (labelled as AI)."""
+    """Make the next missing mythology Short (one day ahead) and schedule it on the mythology channel."""
     config, now = load_config(home), now or datetime.now(UTC)
-    day = now.astimezone(IST).date().isoformat()
+    target = myth_target(load_state(home), config, now) or (now.astimezone(IST) + timedelta(days=1)).date()
+    day = target.isoformat()
     try:
         myth = myth or __import__("autopost_myth")
         try:
@@ -1943,8 +1959,8 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
                 pass
         m = config.get("mythology") or {}
         h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
-        pub = now.astimezone(IST).replace(hour=h, minute=mi, second=0, microsecond=0)
-        if pub - now < timedelta(minutes=30):
+        pub = datetime(target.year, target.month, target.day, h, mi, tzinfo=IST)
+        if pub - datetime.now(UTC) < timedelta(minutes=30):  # took too long for its day: the next day
             pub += timedelta(days=1)
         if not m.get("enabled"):  # sample: stays private until the user approves it
             pub = None
