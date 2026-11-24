@@ -89,6 +89,26 @@ class Page:
         self.ws.close()
 
 
+ACCOUNTS = (0, 1, 2, 3)  # Google accounts signed in to the Studio Chrome (each channel's owner may differ)
+OOPS = "document.body.innerText.includes('Oops, something went wrong')"
+
+
+def open_video(page, video_id: str, sleep, ready_js: str) -> None:
+    """Open the Short's Studio page as whichever signed-in account owns it (GTA 6 and the mythology channel
+    belong to different Google accounts): try ?authuser=0,1,2,3 until `ready_js` finds what it needs."""
+    for au in ACCOUNTS:
+        page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit?authuser={au}")
+        for _ in range(15):  # the edit page builds itself after load
+            sleep(2)
+            if "accounts.google.com" in (page.eval("location.href") or ""):
+                raise StudioError("the Studio Chrome is signed out: open it and sign in again")
+            if page.eval(ready_js):
+                return
+            if page.eval(OOPS):
+                break  # this account does not own the video: next one
+    raise StudioError("no signed-in account in the Studio Chrome can open this video")
+
+
 def gemini_designs(video_id: str, folder: Path, page=None, sleep=time.sleep, wait: int = WAIT_DESIGNS) -> list[Path]:
     """All of Gemini's thumbnail designs for the Short (usually 3), saved in `folder` as <video>_<n>.png."""
     own = page is None
@@ -97,16 +117,7 @@ def gemini_designs(video_id: str, folder: Path, page=None, sleep=time.sleep, wai
         page = Page()
     try:
         page.send("Emulation.setDeviceMetricsOverride", width=1800, height=1000, deviceScaleFactor=1, mobile=False)
-        page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit")
-        for _ in range(30):  # the edit page builds itself after load
-            sleep(2)
-            href = page.eval("location.href") or ""
-            if "accounts.google.com" in href:
-                raise StudioError("the Studio Chrome is signed out: open it and sign in again")
-            if page.eval(FIND_BUTTON):
-                break
-        else:
-            raise StudioError("no 'Get suggestions' button on the Studio page")
+        open_video(page, video_id, sleep, FIND_BUTTON)
         designs, first = [], None
         for n in range(max(1, wait // 10)):  # images arrive one by one, sometimes minutes apart
             sleep(10)
@@ -152,13 +163,7 @@ def set_game_title(video_id: str, page=None, sleep=time.sleep, name: str = GAME_
         page = Page()
     try:
         page.send("Emulation.setDeviceMetricsOverride", width=1800, height=1000, deviceScaleFactor=1, mobile=False)
-        page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit")
-        for _ in range(20):
-            sleep(2)
-            if "accounts.google.com" in (page.eval("location.href") or ""):
-                raise StudioError("the Studio Chrome is signed out: open it and sign in again")
-            if page.eval(SHOW_MORE):
-                break
+        open_video(page, video_id, sleep, SHOW_MORE)
         field = None
         for _ in range(10):
             sleep(1.5)
