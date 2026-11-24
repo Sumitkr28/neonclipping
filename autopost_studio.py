@@ -82,7 +82,8 @@ class Page:
         expr = f"({js})({json.dumps(arg)})" if arg is not None else js
         r = self.send("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
         if r.get("exceptionDetails"):
-            raise StudioError(f"page script failed: {r['exceptionDetails'].get('text')}")
+            d = r["exceptionDetails"]  # "Uncaught" alone says nothing: add the exception's own message
+            raise StudioError(f"page script failed: {d.get('text')} {(d.get('exception') or {}).get('description', '')[:200]}".strip())
         return r.get("result", {}).get("value")
 
     def close(self):
@@ -90,7 +91,7 @@ class Page:
 
 
 ACCOUNTS = (0, 1, 2, 3)  # Google accounts signed in to the Studio Chrome (each channel's owner may differ)
-OOPS = "document.body.innerText.includes('Oops, something went wrong')"
+OOPS = "(document.body?.innerText || '').includes('Oops, something went wrong')"  # body is null mid-load
 
 
 def open_video(page, video_id: str, sleep, ready_js: str) -> None:
@@ -100,11 +101,15 @@ def open_video(page, video_id: str, sleep, ready_js: str) -> None:
         page.send("Page.navigate", url=f"https://studio.youtube.com/video/{video_id}/edit?authuser={au}")
         for _ in range(15):  # the edit page builds itself after load
             sleep(2)
-            if "accounts.google.com" in (page.eval("location.href") or ""):
+            try:
+                href, ready, oops = page.eval("location.href"), page.eval(ready_js), page.eval(OOPS)
+            except StudioError:
+                continue  # mid-navigation ("target navigated", no body yet): not ready, look again
+            if "accounts.google.com" in (href or ""):
                 raise StudioError("the Studio Chrome is signed out: open it and sign in again")
-            if page.eval(ready_js):
+            if ready:
                 return
-            if page.eval(OOPS):
+            if oops:
                 break  # this account does not own the video: next one
     raise StudioError("no signed-in account in the Studio Chrome can open this video")
 
