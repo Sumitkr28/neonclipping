@@ -236,3 +236,16 @@ class MinimumLength(unittest.TestCase):
                                                                   "hook": "h", "score": 9}], pick_moments=None)
         moments, _, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG, words_of=words_of("en"), gem=g)
         self.assertEqual((moments[0]["start"], moments[0]["end"]), (60.0, 60.0 + CONFIG["make"]["min_len"]))
+
+
+class RoomierCam(unittest.TestCase):
+    """User (24 Nov): the face in the bottom panel was zoomed in so far it looked blurry."""
+
+    def test_the_face_box_grows_toward_the_panel_shape_inside_the_frame(self):
+        c = autopost.roomier_cam({"x": 0.0466, "y": 0.4171, "w": 0.1161, "h": 0.238}, 16 / 9, (1080 / 1920) / 0.32)
+        self.assertAlmostEqual(c["w"], 0.1161 * autopost.CAM_ZOOM_OUT, places=3)  # 1.8x wider: ~2.7x zoom, not ~5x
+        self.assertAlmostEqual((c["w"] * 16 / 9) / c["h"], (1080 / 1920) / 0.32, places=2)  # the panel's shape
+        self.assertTrue(0 <= c["x"] and c["x"] + c["w"] <= 1 and 0 <= c["y"] and c["y"] + c["h"] <= 1)
+
+    def test_an_incomplete_box_is_left_alone(self):
+        self.assertEqual(autopost.roomier_cam({"x": 0}, 16 / 9, 1.76), {"x": 0})

@@ -1000,6 +1000,34 @@ def _windows(picks: list[dict], duration: float) -> list[tuple[int, int]]:
     return sorted(out)
 
 
+CAM_ZOOM_OUT = 1.8  # the webcam crop may grow to this many times the detected (face-tight) box's width
+
+
+def roomier_cam(cam: dict, src_aspect: float, panel_aspect: float, most: float = CAM_ZOOM_OUT) -> dict:
+    """NeonClipping's webcam box hugs the face (tall and narrow); the panel under the gameplay is wide, so the face
+    was blown up ~5x and blurred (user, 24 Nov). Grow the box toward the panel's shape around the same centre (at
+    most `most` times wider, kept inside the frame) so the panel shows the webcam, not a close-up. Normalised."""
+    if not all(k in cam for k in ("x", "y", "w", "h")):
+        return cam
+    w, h = cam["w"] * src_aspect, cam["h"]  # in units of the frame height
+    cx, cy = (cam["x"] + cam["w"] / 2) * src_aspect, cam["y"] + cam["h"] / 2
+    nw = min(w * most, max(w, h * panel_aspect), src_aspect)
+    nh = min(nw / panel_aspect, 1.0)
+    x, y = min(max(0.0, cx - nw / 2), src_aspect - nw), min(max(0.0, cy - nh / 2), 1.0 - nh)
+    return {"x": round(x / src_aspect, 4), "y": round(y, 4), "w": round(nw / src_aspect, 4), "h": round(nh, 4)}
+
+
+def _aspect(video: Path) -> float:
+    """Width / height of a video file (16:9 when it cannot be read)."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", str(video)], capture_output=True, text=True, timeout=60)
+        w, h = (int(v) for v in r.stdout.strip().split(",")[:2])
+        return w / h
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 16 / 9
+
+
 PART_PAD = 2.0  # seconds kept around each moment in the parts-only download
 
 
@@ -1175,6 +1203,8 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         fc = {}
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
         body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
+        if body["layout"] in ("bottom", "stack"):  # user: the face was blown up ~5x and looked blurry
+            body["cam"] = roomier_cam(fc["cam"], _aspect(getattr(neon, "data", DATA) / f"{sid}.mp4"), (1080 / 1920) / float(body.get("top", .32)))
     spares = []
     if picked:
         # make from the downloaded source with its English captions imported: NeonClipping then never looks
