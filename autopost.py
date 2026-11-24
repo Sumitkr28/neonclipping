@@ -956,26 +956,48 @@ WATCH_ALL_MAX = 3600  # longer videos: Gemini watches only the caption hot spots
 HOT_SPOTS, HOT_CHUNK, SPOT_PAD = 12, 3 * 3600, 40  # spots, seconds of captions per request, context each side
 
 
+GEMINI_TRIES, GEMINI_WAIT = 4, 90  # long videos: Gemini is often overloaded (503) for minutes, so wait for it
+
+
+def _patient(ask, sleep=time.sleep):
+    """`ask()`, retried while Gemini is only busy: an add of a long video can wait a few minutes for it."""
+    for n in range(GEMINI_TRIES):
+        try:
+            return ask()
+        except autopost_gemini.GeminiError as e:
+            if not e.transient or n == GEMINI_TRIES - 1:
+                raise
+            sleep(GEMINI_WAIT)
+
+
 def hot_spots(lines: list, title: str, duration: float, m: dict, models: list[str], lang: str, home: Path,
-              gem=autopost_gemini) -> list[tuple[int, int]]:
+              gem=autopost_gemini, sleep=time.sleep) -> list[dict]:
     """Long videos (user: don't watch 12 hours): Gemini reads the captions, cheap text, 3 hours per request, and
-    names the spots worth watching; each gets SPOT_PAD s on both sides so the watcher can find the best cut."""
+    names the spots worth watching (its moments)."""
     import aiparts
     groups: dict[int, list[str]] = {}
     for t, s in lines:
         groups.setdefault(int(t // HOT_CHUNK), []).append(f"[{aiparts.hms(t)}] {s}")
     per = max(3, -(-HOT_SPOTS // max(1, len(groups))))
-    spots = []
+    picks = []
     for part in groups.values():
         try:
-            raw = gem.pick_moments(home, title, "\n".join(part), per, m["min_len"], m["max_len"], models, spoken=lang)
+            picks += _patient(lambda: gem.pick_moments(home, title, "\n".join(part), per, m["min_len"], m["max_len"],
+                                                       models, spoken=lang), sleep)
         except autopost_gemini.GeminiError:
             continue  # the other parts still count
-        for r in raw:
-            a, b = aiparts.parse_time(r.get("start")), aiparts.parse_time(r.get("end"))
-            if a is not None and b is not None and b > a:
-                spots.append((max(0, int(a) - SPOT_PAD), min(int(duration or b + SPOT_PAD), int(b) + SPOT_PAD)))
-    return sorted(spots)
+    return picks
+
+
+def _windows(picks: list[dict], duration: float) -> list[tuple[int, int]]:
+    """Each hot spot with SPOT_PAD s on both sides, so the watcher can find the best cut inside it."""
+    import aiparts
+    out = []
+    for r in picks:
+        a, b = aiparts.parse_time(r.get("start")), aiparts.parse_time(r.get("end"))
+        if a is not None and b is not None and b > a:
+            out.append((max(0, int(a) - SPOT_PAD), min(int(duration or b + SPOT_PAD), int(b) + SPOT_PAD)))
+    return sorted(out)
 
 
 PART_PAD = 2.0  # seconds kept around each moment in the parts-only download
@@ -1019,7 +1041,7 @@ def fetch_parts(url: str, moments: list[dict], words: list[dict], data: Path, he
 
 
 def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
-                 gem=autopost_gemini) -> tuple[list[dict], list[dict] | None] | None:
+                 gem=autopost_gemini, sleep=time.sleep) -> tuple[list[dict], list[dict] | None] | None:
     """Gemini picks the moments from YouTube's captions: (moments best first, English caption words inside
     them, spoken language code).
     None: no captions, or Gemini is down on an English video -> NeonClipping's own finder.
@@ -1032,21 +1054,26 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
     english = lang.split("-")[0] in ("en", "")
     m, models = config["make"], config["gemini_models"]
     want = m["count"] + (SPARE_MOMENTS if config.get("rate_clips") else 0)  # spares replace boring clips
+    long = duration > WATCH_ALL_MAX
     try:
         lines = aiparts.transcript_lines(words)
         transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in lines)
-        raw = []
+        raw, picks = [], []
+        if long:
+            picks = hot_spots(lines, title, duration, m, models, lang, home, gem, sleep)
+            if not picks:
+                raise autopost_gemini.GeminiError("Gemini found no hot spots in the captions")
         if getattr(gem, "watch_moments", None) and (vid := re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", url)):
+            def watch():
+                return gem.watch_moments(home, f"https://www.youtube.com/watch?v={vid.group(1)}", title, duration,
+                                         want, m["min_len"], m["max_len"], models, spoken=lang,
+                                         windows=_windows(picks, duration) if long else None)
             try:  # Gemini WATCHES the video: the words alone missed what happens on screen (user: boring clips)
-                spots = hot_spots(lines, title, duration, m, models, lang, home, gem) if duration > WATCH_ALL_MAX else None
-                if spots == []:
-                    raise autopost_gemini.GeminiError("no hot spots found in the captions")
-                raw = gem.watch_moments(home, f"https://www.youtube.com/watch?v={vid.group(1)}", title, duration,
-                                        want, m["min_len"], m["max_len"], models, spoken=lang, windows=spots)
+                raw = _patient(watch, sleep) if long else watch()
             except autopost_gemini.GeminiError:
                 raw = []
-        if not raw:  # it could not: pick from the words, as before
-            raw = gem.pick_moments(home, title, transcript, want, m["min_len"], m["max_len"], models, spoken=lang)
+        if not raw:  # it could not: the caption picks (long video), or pick from the words as before
+            raw = picks or gem.pick_moments(home, title, transcript, want, m["min_len"], m["max_len"], models, spoken=lang)
         rank = {aiparts.parse_time(r.get("start")): n for n, r in enumerate(raw)}
         moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=12, max_len=m["max_len"] + 5)
         if not moments:
@@ -1074,6 +1101,8 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
             mo["score"] = max(1, 90 - 3 * n)  # NeonClipping keeps it as the clip's score: best posts first
         return moments, english_words, lang.split("-")[0]
     except autopost_gemini.GeminiError as e:
+        if long:  # never fall back to the local finder: it downloads the whole video (user: not 10 GB)
+            raise RuntimeError(f"Gemini is busy right now ({e}). Send the link again in a while.") from None
         if english:
             return None
         raise RuntimeError(f"Could not make English captions for this '{lang}' video ({e}). Try again later.") from None
@@ -1992,7 +2021,9 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
             posts.append({"clip": cid, "job": p.get("job", ""), "title": p.get("title", ""),
                           "viral": p.get("viral", 0),
                           "campaign": state["jobs"].get(p.get("job"), {}).get("campaign", ""),
-                          "youtube_id": yt.get("video_id", ""), "youtube_at": yt.get("publish_at", ""),
+                          # taken down (skipped) or deleted by the user: not a YouTube video to count any more
+                          "youtube_id": "" if yt.get("unscheduled") or yt.get("deleted_by_user") else yt.get("video_id", ""),
+                          "youtube_at": yt.get("publish_at", ""),
                           "channel": names.get(yt.get("channel", ""), yt.get("channel", "")),
                           "instagram_id": ig.get("media_id", ""), "instagram_link": ig.get("permalink", ""),
                           "instagram_at": ig.get("posted_at", ""),

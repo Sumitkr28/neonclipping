@@ -3,6 +3,7 @@ import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
 import * as fb from "./facebook.js";
 import { problems } from "./commands.js";
+import { perVideo, latestViews } from "./analysis.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
@@ -213,15 +214,17 @@ async function summary(env, now, notify) {
   const today = istDate(now);
   if (istTime(now) < "21:00" || (await getJSON(env, KEYS.summary_sent, null)) === today) return;
   const snap = await getJSON(env, KEYS.snapshot, {});
-  const views = await getJSON(env, KEYS.views(today), {});
+  const views = await latestViews(env, now);  // newest number per clip from the last 8 days (as /views)
   const posts = snap.posts || [];
   const todays = posts.filter((p) => (p.youtube_at && istDate(new Date(p.youtube_at)) === today) || (p.instagram_at && istDate(new Date(p.instagram_at)) === today) || (p.facebook_at && istDate(new Date(p.facebook_at)) === today));
   const by = (k) => Object.values(views).reduce((a, x) => a + (x[k] || 0), 0);
   const yv = by("youtube"), iv = by("instagram"), fv = by("facebook");
   const total = yv + iv + fv;
-  const perChan = {};  // YouTube views per channel (user: GTA 6 and the mythology channel separately)
-  for (const p of posts) if (p.youtube_id && views[p.clip]) perChan[p.channel || "YouTube"] = (perChan[p.channel || "YouTube"] || 0) + (views[p.clip].youtube || 0);
-  const ytText = Object.keys(perChan).length > 1 ? Object.entries(perChan).map(([c, v]) => `YouTube ${c} ${v}`).join(", ") : `YouTube ${yv}`;
+  // one line per video, per channel and Instagram (user), for the last 7 days
+  const week = posts.filter((p) => { const t = [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0]; return t && now - new Date(t) <= 7 * 24 * HOUR; })
+    .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
+  const fbOff = snap.facebook && snap.facebook.enabled === false;
+  const videos = perVideo(week, now, !fbOff).join("\n");
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
@@ -237,7 +240,7 @@ async function summary(env, now, notify) {
   // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
   const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
   await notify(`🌙 Daily summary
-Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (${ytText}, Instagram ${iv}${snap.facebook && snap.facebook.enabled === false ? "" : `, Facebook ${fv}`})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
+Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total}\n${videos}\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 

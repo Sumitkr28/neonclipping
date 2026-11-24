@@ -178,3 +178,53 @@ class WatchKeepsWhatItSaw(unittest.TestCase):
                                                   ["m"], http=http, chunk=1200)
         self.assertEqual([m["score"] for m in found], [8])
         self.assertEqual(len(calls), 2)  # stopped at the first refusal, did not try the third part
+
+
+class LongVideoNeverDownloadsItAll(unittest.TestCase):
+    """User (24 Nov): a 12-hour video started an 11 GB download when Gemini was busy. Never again."""
+    LONG = [{"start": i * 5.0, "end": i * 5.0 + 0.4, "text": f"w{i}"} for i in range(int(4 * 3600 / 5))]
+
+    def pick(self, gem):
+        return autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG, gem=gem, sleep=lambda s: None,
+                                     words_of=lambda url: (self.LONG, "en", 4 * 3600.0))
+
+    def busy(self, *a, **k):
+        raise autopost_gemini.GeminiError("503", transient=True)
+
+    def test_gemini_down_is_an_error_not_a_full_download(self):
+        with self.assertRaises(RuntimeError) as e:
+            self.pick(types.SimpleNamespace(pick_moments=self.busy, watch_moments=self.busy))
+        self.assertIn("Gemini is busy", str(e.exception))
+
+    def test_watching_fails_so_the_caption_picks_are_used(self):
+        got = self.pick(types.SimpleNamespace(watch_moments=self.busy,
+                                              pick_moments=lambda *a, **k: [dict(r) for r in RAW]))
+        self.assertTrue(got[0])
+
+    def test_a_busy_moment_is_waited_out(self):
+        tries = []
+
+        def flaky(*a, **k):
+            tries.append(1)
+            if len(tries) < 3:
+                raise autopost_gemini.GeminiError("503", transient=True)
+            return [dict(r) for r in RAW]
+        got = self.pick(types.SimpleNamespace(pick_moments=flaky, watch_moments=self.busy))
+        self.assertTrue(got[0])
+
+
+class TwoKeys(unittest.TestCase):
+    def test_a_second_key_is_tried_when_the_first_is_out_of_quota(self):
+        used = []
+
+        def http(req):
+            used.append(req.get_header("X-goog-api-key"))
+            if used[-1] == "k1":
+                return json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota"}}).encode()
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": '{"best": 2}'}]}}]}).encode()
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gemini_key.txt").write_text("k1\nk2\n")
+            self.assertEqual(autopost_gemini.load_key(Path(d)), "k1")
+            got, _ = autopost_gemini._run(Path(d), "p", ["m"], http=http, schema=autopost_gemini.BEST_SCHEMA,
+                                          parse=lambda a: a["best"])
+        self.assertEqual((got, used), (2, ["k1", "k2"]))

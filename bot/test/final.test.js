@@ -226,7 +226,7 @@ test("test_views_wording_and_facebook_hidden_when_off", async () => {
   const e = mkEnv();
   await put(e, "snapshot", { facebook: { enabled: false }, posts: [] });
   const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } });
-  assert.match(v, /YouTube: 0 views on today's clips · 0 over the last 7 days/);
+  assert.match(v, /YouTube: 0 views/);
   assert.doesNotMatch(v, /Facebook/);
   await put(e, "snapshot", { posts: [] });
   assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /Facebook: 0 views/);
@@ -249,8 +249,8 @@ test("test_views_are_live_and_split_per_youtube_channel", async () => {
     { clip: "myth-x", youtube_id: "Y2", youtube_at: at, channel: "Myth Stories" }] });
   const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async (_e, ids) => ({ Y1: 120, Y2: 45 }) },
                                                instagram: { insightsViews: async () => 33 } });
-  assert.match(v, /YouTube · GTA 6: 120 views on today's clips/);
-  assert.match(v, /YouTube · Myth Stories: 45 views on today's clips/);
+  assert.match(v, /YouTube · GTA 6: 120 views\n1\. a - 120 views/);
+  assert.match(v, /YouTube · Myth Stories: 45 views\n1\. myth-x - 45 views/);
   assert.match(v, /Instagram: 33 views/);
   assert.match(v, /\(live\)/);
 });

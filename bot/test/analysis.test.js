@@ -123,7 +123,7 @@ test("test_views_without_ig_permission_says_so", async () => {
   await seed(e, { posts: [post("a", { instagram_id: "m1", instagram_at: "2026-11-21T13:00:00Z" })], views: { a: { youtube: 10, instagram: null, ig_denied: true } } });
   const out = await COMMANDS.views(e, "", now, { youtube: { statistics: async () => ({ yt_a: 42 }) } });
   assert.match(out, /Instagram views need reconnecting with insights permission/);
-  assert.match(out, /YouTube: 0 views on today's clips · 42 over the last 7 days/);
+  assert.match(out, /YouTube: 42 views\n1\. .* - 42 views/);
   // go-live day: no views snapshot yet, or numbers simply not in: no false alarm
   await seed(e, { posts: [post("a", { instagram_id: "m1", instagram_at: "2026-11-21T13:00:00Z" })], views: {} });
   assert.doesNotMatch(await COMMANDS.views(e, "", now, noYt), /reconnecting/);

@@ -29,11 +29,16 @@ def _default_http(req, timeout=REQUEST_TIMEOUT):
         return r.read()
 
 
-def load_key(home: Path) -> str | None:
+def load_keys(home: Path) -> list[str]:
+    """Every key in gemini_key.txt, one per line (user: use any of my keys; each has its own free daily limits)."""
     try:
-        return (Path(home) / "gemini_key.txt").read_text(encoding="utf-8").strip() or None
+        return [k.strip() for k in (Path(home) / "gemini_key.txt").read_text(encoding="utf-8").splitlines() if k.strip()]
     except OSError:
-        return None
+        return []
+
+
+def load_key(home: Path) -> str | None:
+    return next(iter(load_keys(home)), None)
 
 
 def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
@@ -130,18 +135,19 @@ def _titles(clips) -> dict:
 
 
 def _run(home: Path, prompt: str, models: list[str], http=None, **ask) -> tuple:
-    """(parsed answer, model): each model in turn until one answers."""
-    key = load_key(home)
-    if not key:
+    """(parsed answer, model): each model in turn, with each key, until one answers."""
+    keys = load_keys(home)
+    if not keys:
         raise GeminiError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
     last = "no models configured"
     for model in models:
-        try:
-            return _ask(http, key, model, prompt, **ask), model
-        except GeminiError as e:
-            if not e.transient:
-                raise
-            last = str(e)
+        for key in keys:  # a key out of its daily limit (429): the next key's limit is separate
+            try:
+                return _ask(http, key, model, prompt, **ask), model
+            except GeminiError as e:
+                if not e.transient:
+                    raise
+                last = str(e)
     raise GeminiError(f"All Gemini models failed ({last})", transient=True)
 
 

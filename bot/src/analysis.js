@@ -19,7 +19,7 @@ const money = (x) => `$${x.toFixed(2)}`;
 
 // KV views:<IST day> = { "<clip>": {youtube: number|null, instagram: number|null, facebook: number|null} } (cumulative views that day).
 // Newest known value per clip from the last 8 daily snapshots.
-async function latestViews(env, now) {
+export async function latestViews(env, now) {
   const out = {};
   for (let i = 7; i >= 0; i--) Object.assign(out, await getJSON(env, KEYS.views(istDay(now - i * DAY)), {}));
   return out;
@@ -61,6 +61,24 @@ const IG_LIVE_MAX = 10;  // live Instagram lookups per /views (one API call each
 // Facebook posting can be switched off on the laptop (facebook_enabled): then it is hidden everywhere
 export const fbOn = (snap) => !(snap && snap.facebook && snap.facebook.enabled === false);
 
+const brief = (t) => { const s = String(t || "").replace(/\s*#\S+/g, "").trim(); return s.length > 40 ? `${s.slice(0, 39)}…` : s; };
+
+// One line per published video, grouped per YouTube channel, then Instagram (user: "YouTube <channel>: video 1 - x views,
+// video 2 - y views; then SnipX ...; Instagram: reel 1 - x views ..."). Posts carry yt / ig / fb view counts.
+export function perVideo(posts, now, fb = false, max = 8) {
+  const out = (at) => !at || new Date(at) <= now;  // scheduled, not public yet: left out
+  const newest = (k) => (a, b) => String(b[k] || "").localeCompare(String(a[k] || ""));
+  const block = (head, list, k) => [`${head}: ${n(list.reduce((s, p) => s + (p[k] || 0), 0))} views`,
+    ...list.slice(0, max).map((p, i) => `${i + 1}. ${brief(p.title || p.clip)} - ${n(p[k])} views`)];
+  const yt = posts.filter((p) => p.youtube_id && out(p.youtube_at)).sort(newest("youtube_at"));
+  const chans = [...new Set(yt.map((p) => p.channel || ""))];
+  const lines = (chans.length ? chans : [""]).flatMap((c) =>
+    block(`📺 YouTube${c ? ` · ${c}` : ""}`, yt.filter((p) => (p.channel || "") === c), "yt"));
+  lines.push(...block("📸 Instagram", posts.filter((p) => p.instagram_id && out(p.instagram_at)).sort(newest("instagram_at")), "ig"));
+  if (fb) lines.push(...block("📘 Facebook", posts.filter((p) => p.facebook_id && out(p.facebook_at)).sort(newest("facebook_at")), "fb"));
+  return lines;
+}
+
 export const COMMANDS = {
   async views(env, args, now, deps = defaults) {
     const { snap, posts } = await load(env, now);
@@ -76,16 +94,7 @@ export const COMMANDS = {
     for (const p of week.filter((x) => x.instagram_id).slice(0, IG_LIVE_MAX)) {
       try { const v = await deps.instagram.insightsViews(env, p.instagram_id); if (v != null) p.ig = v; } catch { /* keep the saved number */ }
     }
-    const sum = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0);
-    const day = week.filter((p) => istDay(postedAt(p)) === istDay(now));
-    // plain words: "13 / 13" read like a score (user, 2026-11-24)
-    const line = (name, k, f = () => true) =>
-      `${name}: ${n(sum(day.filter(f), k))} views on today's clips · ${n(sum(week.filter(f), k))} over the last 7 days`;
-    const chans = [...new Set(yts.map((p) => p.channel || ""))];
-    const ytLines = chans.length > 1 || (chans[0] || "")  // one line per YouTube channel (user)
-      ? chans.map((c) => line(`YouTube · ${c || "other"}`, "yt", (p) => p.youtube_id && (p.channel || "") === c))
-      : [line("YouTube", "yt")];
-    const out = ["👀 Views (live)", ...ytLines, line("Instagram", "ig"), ...(fbOn(snap) ? [line("Facebook", "fb")] : [])];
+    const out = ["👀 Views (live), last 7 days", ...perVideo(week, now, fbOn(snap))];
     // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");
