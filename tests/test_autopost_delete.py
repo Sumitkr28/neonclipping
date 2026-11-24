@@ -96,11 +96,11 @@ class ChannelNames(unittest.TestCase):
             calls = []
             def service(h):
                 calls.append(h.name)
-                title = {"mythology": "Sumit"}.get(h.name, "SnipX gaming clips")
+                title = {"mythology": "Myth Stories"}.get(h.name, "SnipX gaming clips")
                 return types.SimpleNamespace(channels=lambda: types.SimpleNamespace(list=lambda **k: types.SimpleNamespace(
                     execute=lambda: {"items": [{"snippet": {"title": title}}]})))
             yt = types.SimpleNamespace(service=service)
             st, now = {}, datetime(2026, 11, 24, tzinfo=timezone.utc)
             n = autopost.channel_names(st, home, now, yt)
             autopost.channel_names(st, home, now + timedelta(hours=5), yt)
-            self.assertEqual((n["main"], n["myth"], len(calls)), ("SnipX gaming clips", "Sumit", 2))
+            self.assertEqual((n["main"], n["myth"], len(calls)), ("SnipX gaming clips", "Myth Stories", 2))

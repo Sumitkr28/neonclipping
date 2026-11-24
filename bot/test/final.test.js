@@ -246,11 +246,11 @@ test("test_views_are_live_and_split_per_youtube_channel", async () => {
   const at = new Date(NOW.getTime() - 3600000).toISOString();
   await put(e, "snapshot", { facebook: { enabled: false }, posts: [
     { clip: "a", youtube_id: "Y1", youtube_at: at, channel: "GTA 6", instagram_id: "M1", instagram_at: at },
-    { clip: "myth-x", youtube_id: "Y2", youtube_at: at, channel: "Sumit" }] });
+    { clip: "myth-x", youtube_id: "Y2", youtube_at: at, channel: "Myth Stories" }] });
   const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async (_e, ids) => ({ Y1: 120, Y2: 45 }) },
                                                instagram: { insightsViews: async () => 33 } });
   assert.match(v, /YouTube · GTA 6: 120 views on today's clips/);
-  assert.match(v, /YouTube · Sumit: 45 views on today's clips/);
+  assert.match(v, /YouTube · Myth Stories: 45 views on today's clips/);
   assert.match(v, /Instagram: 33 views/);
   assert.match(v, /\(live\)/);
 });
