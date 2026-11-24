@@ -113,7 +113,7 @@ def attach(app,DATA,state,probe):
         threading.Thread(target=preview_work,daemon=True).start()
         def work():
             try:
-                id,p=download(url,job);save(job,{'status':'done','id':id,**probe(p)})
+                id,p=download(url,job,body.get('source_height'));save(job,{'status':'done','id':id,**probe(p)})
             except Exception as error:save(job,{'status':'error','error':'Import failed. Try the original MP4. '+str(error)[-500:]})
         threading.Thread(target=work,daemon=True).start();return {'job':job}
 

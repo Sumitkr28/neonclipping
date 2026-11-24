@@ -803,6 +803,7 @@ class Neon:
     def __init__(self, config: dict, data: Path = DATA, root: Path = ROOT):
         self.url = config["neon_url"].rstrip("/")
         self.data, self.root = data, root
+        self.height = (config.get("make") or {}).get("source_height")  # download quality (user: 720p)
 
     def _req(self, method: str, path: str, body: dict | None = None, timeout: int = 60):
         req = urllib.request.Request(
@@ -813,7 +814,7 @@ class Neon:
             return json.loads(r.read())
 
     def link(self, url: str) -> str:
-        return self._req("POST", "/link", {"url": url})["job"]
+        return self._req("POST", "/link", {"url": url, **({"source_height": self.height} if self.height else {})})["job"]
 
     def job(self, job: str) -> dict:
         path = self.data / f"{job}.state.json"

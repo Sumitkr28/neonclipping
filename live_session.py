@@ -190,7 +190,7 @@ class LiveSession:
     def _run(self):
         try:
             log = open(self.dir / 'streamlink.log', 'wb')
-            self.proc = subprocess.Popen([sys.executable, '-m', 'streamlink', '--loglevel', 'warning', '--stdout', self.url, 'best'],
+            self.proc = subprocess.Popen([sys.executable, '-m', 'streamlink', '--loglevel', 'warning', '--stdout', self.url, '720p,720p60,480p,best'],  # user: record at 720p
                                          stdout=open(self.rec, 'wb'), stderr=log)
             deadline = time.time() + 90
             while self.t0 is None:
