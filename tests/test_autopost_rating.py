@@ -228,3 +228,11 @@ class TwoKeys(unittest.TestCase):
             got, _ = autopost_gemini._run(Path(d), "p", ["m"], http=http, schema=autopost_gemini.BEST_SCHEMA,
                                           parse=lambda a: a["best"])
         self.assertEqual((got, used), (2, ["k1", "k2"]))
+
+
+class MinimumLength(unittest.TestCase):
+    def test_a_short_moment_is_stretched_to_the_minimum(self):
+        g = types.SimpleNamespace(watch_moments=lambda *a, **k: [{"start": "00:01:00", "end": "00:01:20", "title": "t",
+                                                                  "hook": "h", "score": 9}], pick_moments=None)
+        moments, _, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG, words_of=words_of("en"), gem=g)
+        self.assertEqual((moments[0]["start"], moments[0]["end"]), (60.0, 60.0 + CONFIG["make"]["min_len"]))

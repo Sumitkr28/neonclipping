@@ -67,6 +67,8 @@ def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
         "- extra_hashtags: exactly 2, chosen ONLY from this proven list: " + " ".join(f"#{t}" for t in pool),
         "- Use only facts from that clip's transcript. Never invent anything.",
         "- Never use generic bait. Never use any of these: " + "; ".join(f'"{b}"' for b in banned),
+        "- Keep every field brand-safe: no sexual words (stripper, strip club, nude, sexy) even when the clip is in "
+        "such a place; name the action instead (user: avoid age limits and flags).",
         'Reply with JSON only: {"clips":[{"id":"...","title":"...","hook":"...","description":"...","thumb":"...",'
         '"extra_hashtags":["tag","tag"]}]}, one entry per clip id.',
     ])

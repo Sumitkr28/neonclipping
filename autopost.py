@@ -1080,6 +1080,9 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
             raise autopost_gemini.GeminiError("Gemini picked no usable moments")
         moments.sort(key=lambda mo: rank.get(mo["start"], len(raw)))
         moments = moments[:want]
+        for mo in moments:  # user: every clip 40-45 s; Gemini sometimes ends a moment early: let it run on
+            if mo["end"] - mo["start"] < m["min_len"]:
+                mo["end"] = min(mo["start"] + m["min_len"], duration or float("inf"))
         limit = (duration or float("inf")) - 1  # YouTube's duration is rounded: stay clear of the file's real end
         if english:  # YouTube's own words, only inside the moments (enough for the captions)
             english_words = [w for w in words if w["start"] < w["end"] <= limit
