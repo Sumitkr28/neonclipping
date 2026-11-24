@@ -147,3 +147,22 @@ class StudioStep(unittest.TestCase):
         self.assertEqual(calls, [("designs", "VA"), ("thumb", "VA", "a-cover.jpg"), ("game", "VA"),
                                  ("designs", "VB"), ("thumb", "VB", "b-cover.jpg"), ("game", "VB")])
         self.assertTrue(state["posts"]["a"]["youtube"]["studio"])
+
+
+class StudioThumbRedoesTheReel(unittest.TestCase):
+    def test_a_reel_prepared_with_the_old_cover_is_prepared_again(self):
+        import types
+        from datetime import timedelta
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        from PIL import Image
+
+        def designs(vid, folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            f = folder / f"{vid}_1.png"; Image.new("RGB", (768, 1365)).save(f); return [f]
+        studio = types.SimpleNamespace(gemini_designs=designs, set_game_title=lambda vid: "set", close_chrome=lambda: None)
+        yt = types.SimpleNamespace(set_thumbnail=lambda home, vid, img: None)
+        soon, later = autopost._iso(NOW + timedelta(minutes=40)), autopost._iso(NOW + timedelta(hours=5))
+        state = {"skipped": {}, "titles": {}, "posts": {"a": {"title": "t", "youtube": {"video_id": "VA", "publish_at": LATER}}},
+                 "ig_prepared": {later: {"clip": "a", "container_id": "C1"}, soon: {"clip": "x", "container_id": "C2"}}}
+        autopost._studio_step(state, {"gemini_models": ["m"]}, NOW, yt, d, d, lambda m: None, studio=studio, gem=None)
+        self.assertEqual(list(state["ig_prepared"]), [soon])  # the Reel 5 h away is redone; others untouched

@@ -1819,6 +1819,10 @@ def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data:
         y["studio"] = True
         y.pop("thumb_url", None)  # the sync below copies the new thumbnail to Facebook/Instagram
         log(f"Studio thumbnail set for {cid} (design {best + 1} of {len(designs)})")
+        if any(e["clip"] == cid and _parse(slot) - now > timedelta(hours=1)
+               for slot, e in state.get("ig_prepared", {}).items()):
+            _drop_prepared(state, clip=cid)  # its Reel kept the old cover: prepared again this run with this one (user)
+            log(f"Instagram Reel of {cid} will be prepared again with the new thumbnail")
         try:
             log(f"Game title for {cid}: {studio.set_game_title(y['video_id'])}")
         except Exception as e:
