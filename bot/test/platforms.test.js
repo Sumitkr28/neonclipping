@@ -4,6 +4,7 @@ import { fakeFetch, env as mkEnv } from "./helpers.js";
 import { tick } from "../src/cron.js";
 import * as yt from "../src/youtube.js";
 import { getJSON } from "../src/store.js";
+const noAt = (o) => JSON.parse(JSON.stringify(o, (k, v) => (k === "at" ? undefined : v)));  // views carry a refresh time
 
 const NOW = new Date("2026-11-22T10:00:00Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -135,7 +136,7 @@ test("test_views_snapshot_spreads_subrequests", async () => {
   assert.deepEqual(per, [10, 10, 10, 10, 10, 10, 0]);
   const v = await getJSON(e, "views:2026-11-22", {});
   assert.equal(Object.keys(v).length, 60);
-  assert.deepEqual(v.c0, { youtube: null, instagram: 5, facebook: null });
+  assert.deepEqual(noAt(v.c0), { youtube: null, instagram: 5, facebook: null });
 });
 
 test("test_blocked_alert_dedup", async () => {
@@ -196,7 +197,7 @@ test("test_views_shape_youtube_and_merge", async () => {
   await put(e, "snapshot", { posts: [{ clip: "a", youtube_id: "y1", youtube_at: iso(NOW - 86400000) }, { clip: "b", youtube_id: "y2", youtube_at: iso(NOW - 86400000) }] });
   await put(e, "views:2026-11-22", { old: { youtube: 1, instagram: null } });
   await run(e, fakeFetch([["oauth2", { access_token: "a" }], ["part=statistics", { items: [{ id: "y1", statistics: { viewCount: "9" } }] }]]));
-  assert.deepEqual(await getJSON(e, "views:2026-11-22", {}), { old: { youtube: 1, instagram: null }, a: { youtube: 9, instagram: null, facebook: null }, b: { youtube: null, instagram: null, facebook: null } });
+  assert.deepEqual(noAt(await getJSON(e, "views:2026-11-22", {})), { old: { youtube: 1, instagram: null }, a: { youtube: 9, instagram: null, facebook: null }, b: { youtube: null, instagram: null, facebook: null } });
 });
 
 const HTML502 = { _raw: "<html>bad gateway</html>", _status: 502 };

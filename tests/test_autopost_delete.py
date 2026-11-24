@@ -83,3 +83,24 @@ class CreditHandle(unittest.TestCase):
         c = autopost.Clip("a", "j", "Big jump", "hook", 1, 0, 1, True)
         self.assertIn("Credit: @MrBeastGaming", autopost.youtube_description(c, "@MrBeastGaming", autopost.DEFAULT_CONFIG))
         self.assertIn("#mrbeastgaming", autopost.youtube_description(c, "@MrBeastGaming", autopost.DEFAULT_CONFIG))
+
+
+class ChannelNames(unittest.TestCase):
+    def test_names_are_looked_up_once_a_day_and_kept_on_errors(self):
+        import tempfile, types
+        from datetime import datetime, timezone, timedelta
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d); (home / "mythology").mkdir()
+            for h in (home, home / "mythology"):
+                (h / "youtube_token.json").write_text("{}")
+            calls = []
+            def service(h):
+                calls.append(h.name)
+                title = {"mythology": "Sumit"}.get(h.name, "SnipX gaming clips")
+                return types.SimpleNamespace(channels=lambda: types.SimpleNamespace(list=lambda **k: types.SimpleNamespace(
+                    execute=lambda: {"items": [{"snippet": {"title": title}}]})))
+            yt = types.SimpleNamespace(service=service)
+            st, now = {}, datetime(2026, 11, 24, tzinfo=timezone.utc)
+            n = autopost.channel_names(st, home, now, yt)
+            autopost.channel_names(st, home, now + timedelta(hours=5), yt)
+            self.assertEqual((n["main"], n["myth"], len(calls)), ("SnipX gaming clips", "Sumit", 2))

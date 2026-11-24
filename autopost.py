@@ -1284,7 +1284,8 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
                 _emit(events, "failed", f"YouTube upload failed 3 times, skipped: {c.title or c.id}")
             return False
         post = state["posts"][c.id] = _post_record(c)
-        post["youtube"] = {"video_id": vid, "publish_at": _iso(slot), "uploaded_at": _iso(now)}
+        post["youtube"] = {"video_id": vid, "publish_at": _iso(slot), "uploaded_at": _iso(now),
+                           "channel": "main"}  # which login: the name is looked up daily (channels get renamed)
         state["youtube_slots"][_iso(slot)] = c.id
         log(f"YouTube: {c.id} -> https://youtu.be/{vid} at {_when(slot)}")
         _emit(events, "scheduled", f"Scheduled on YouTube: {c.title or c.id}, {_when(slot)}")
@@ -1769,9 +1770,25 @@ def _snapshot_jobs(state: dict, config: dict, data: Path, now: datetime) -> list
     return out
 
 
+def channel_names(state: dict, home: Path, now: datetime, yt=autopost_youtube) -> dict:
+    """{"main": GTA channel name, "myth": mythology channel name}, refreshed once a day (2 quota units)."""
+    names = state.setdefault("channel_names", {})
+    if names.get("at") and now - _parse(names["at"]) < timedelta(days=1):
+        return names
+    for key, h in (("main", home), ("myth", home / "mythology")):
+        try:
+            if (h / "youtube_token.json").exists():
+                names[key] = yt.service(h).channels().list(part="snippet", mine=True).execute()["items"][0]["snippet"]["title"]
+        except Exception:
+            pass  # keep the last known name
+    names["at"] = _iso(now)
+    return names
+
+
 def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: datetime,
                        events: list[dict]) -> dict:
     scheduled, posts, fb_scheduled, backlog = [], [], [], []
+    names = state.get("channel_names") or {}
     cutoff = now - timedelta(days=30)
     for cid, p in state["posts"].items():
         yt, ig, fbk = p.get("youtube") or {}, p.get("instagram") or {}, p.get("facebook") or {}
@@ -1791,10 +1808,17 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                           "viral": p.get("viral", 0),
                           "campaign": state["jobs"].get(p.get("job"), {}).get("campaign", ""),
                           "youtube_id": yt.get("video_id", ""), "youtube_at": yt.get("publish_at", ""),
+                          "channel": names.get(yt.get("channel", ""), yt.get("channel", "")),
                           "instagram_id": ig.get("media_id", ""), "instagram_link": ig.get("permalink", ""),
                           "instagram_at": ig.get("posted_at", ""),
                           "facebook_id": fbk.get("video_id", "") if _fb_done(p) else "",
                           "facebook_at": fbk.get("publish_at", "") if _fb_done(p) else ""})
+    for day, r in (state.get("myth") or {}).items():  # mythology Shorts: their own channel, views per channel
+        if r.get("video_id") and r.get("publish_at") and _parse(r["publish_at"]) > cutoff:
+            posts.append({"clip": f"myth-{day}", "job": "mythology", "title": r.get("title", ""), "viral": 0,
+                          "campaign": "", "youtube_id": r["video_id"], "youtube_at": r["publish_at"],
+                          "channel": names.get("myth", "mythology"), "instagram_id": "", "instagram_link": "",
+                          "instagram_at": "", "facebook_id": "", "facebook_at": ""})
     try:
         cfg = autopost_instagram.load(home)
         ig_ok, fb_ok = bool(cfg.get("access_token")), bool(cfg.get("access_token") and cfg.get("page_id"))
@@ -2253,6 +2277,10 @@ def _bot_sync(state, config, home, data, now, events, yt, log, bot, fb=None) -> 
     """Never raises: a bot problem must not stop posting. Events and acks stay until a sync works."""
     try:
         state["bot_events"] = (state.get("bot_events", []) + events)[-200:]
+        try:
+            channel_names(state, home, now, yt)  # once a day: the bot shows each channel by its current name
+        except Exception:
+            pass
         payload = build_sync_payload(state, config, home, data, now, state["bot_events"])
         resp = bot.sync(home, payload)
         acks = _acks(state)  # delivered: forget exactly what was sent

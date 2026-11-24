@@ -152,7 +152,7 @@ async function viewsSnapshot(env, now) {
   const v = await getJSON(env, key, {});
   const sel = []; let igN = 0, ytN = 0, fbN = 0;
   for (const p of posts) {
-    if (p.clip in v) continue;
+    if (p.clip in v && now - (v[p.clip].at || now) < VIEWS_REFRESH) continue;  // refreshed every 2 h (user: live numbers)
     const i = p.instagram_id ? 1 : 0, y = p.youtube_id ? 1 : 0;
     const f = p.facebook_id ? 1 : 0;
     if (igN + i > IG_VIEWS_PER_TICK || fbN + f > FB_VIEWS_PER_TICK || ytN + y > 50 * YT_BATCHES) break;
@@ -172,7 +172,7 @@ async function viewsSnapshot(env, now) {
     }
     let facebook = null;
     if (p.facebook_id && env.IG_TOKEN) facebook = (await guard(() => fb.reelViews(env, p.facebook_id))) ?? null;
-    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram, facebook, ...(denied ? { ig_denied: true } : {}) };
+    v[p.clip] = { youtube: p.youtube_id && p.youtube_id in stats ? stats[p.youtube_id] : null, instagram, facebook, ...(denied ? { ig_denied: true } : {}), at: now.getTime() };
   }
   const first = await putIfChanged(env, key, v);
   // ponytail: no KV list in the fakes; drop days 31-33 back when a day's snapshot is first written
@@ -207,6 +207,8 @@ async function retryHeld(env, now, notify) {
   if (!remaining.length) await notify(`▶️ Held Shorts handled: ${r.restored} restored, ${r.reschedule.length} to re-slot when the laptop is on`);
 }
 
+const VIEWS_REFRESH = 2 * HOUR;
+
 async function summary(env, now, notify) {
   const today = istDate(now);
   if (istTime(now) < "21:00" || (await getJSON(env, KEYS.summary_sent, null)) === today) return;
@@ -217,6 +219,9 @@ async function summary(env, now, notify) {
   const by = (k) => Object.values(views).reduce((a, x) => a + (x[k] || 0), 0);
   const yv = by("youtube"), iv = by("instagram"), fv = by("facebook");
   const total = yv + iv + fv;
+  const perChan = {};  // YouTube views per channel (user: GTA 6 and the mythology channel separately)
+  for (const p of posts) if (p.youtube_id && views[p.clip]) perChan[p.channel || "YouTube"] = (perChan[p.channel || "YouTube"] || 0) + (views[p.clip].youtube || 0);
+  const ytText = Object.keys(perChan).length > 1 ? Object.entries(perChan).map(([c, v]) => `YouTube ${c} ${v}`).join(", ") : `YouTube ${yv}`;
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
@@ -232,7 +237,7 @@ async function summary(env, now, notify) {
   // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
   const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
   await notify(`🌙 Daily summary
-Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (YouTube ${yv}, Instagram ${iv}${snap.facebook && snap.facebook.enabled === false ? "" : `, Facebook ${fv}`})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
+Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total} (${ytText}, Instagram ${iv}${snap.facebook && snap.facebook.enabled === false ? "" : `, Facebook ${fv}`})\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 

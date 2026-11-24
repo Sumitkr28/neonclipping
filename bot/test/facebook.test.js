@@ -6,6 +6,7 @@ import { deleteScheduled } from "../src/facebook.js";
 import { COMMANDS } from "../src/analysis.js";
 import { tick } from "../src/cron.js";
 import worker from "../src/index.js";
+const noAt = (o) => JSON.parse(JSON.stringify(o, (k, v) => (k === "at" ? undefined : v)));  // views carry a refresh time
 
 const NOW = new Date("2026-11-22T10:00:00Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -79,7 +80,7 @@ test("test_views_snapshot_includes_facebook", async () => {
   const f = fakeFetch([["blue_reels_play_count", { data: [{ values: [{ value: 77 }] }] }]]);
   await run(e, f);
   assert.ok(f.calls.some((c) => c.url.includes("/fv1/video_insights")));
-  assert.deepEqual(await get(e, "views:2026-11-22"), { c1: { youtube: null, instagram: null, facebook: 77 } });
+  assert.deepEqual(noAt(await get(e, "views:2026-11-22")), { c1: { youtube: null, instagram: null, facebook: 77 } });
 });
 
 test("test_earnings_facebook_only_if_campaign_allows", async () => {

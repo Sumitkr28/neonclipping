@@ -7,6 +7,7 @@ import { dispatch } from "../src/commands.js";
 import { COMMANDS } from "../src/analysis.js";
 import { tick } from "../src/cron.js";
 import * as telegram from "../src/telegram.js";
+const noAt = (o) => JSON.parse(JSON.stringify(o, (k, v) => (k === "at" ? undefined : v)));  // views carry a refresh time
 
 const NOW = new Date("2026-11-22T10:00:00Z");
 const FUT = "2026-11-23T13:00:00Z";
@@ -209,7 +210,7 @@ test("test_views_snapshot_marks_insights_permission_denied", async () => {
   await put(e, "snapshot", { posts: [{ clip: "a", instagram_id: "m1", instagram_at: iso(NOW - 3600000) }] });
   globalThis.fetch = fakeFetch([["insights", { error: { message: "no permission", code: 10 } }]]);
   await tick(e, NOW, async () => {});
-  assert.deepEqual(await get(e, "views:2026-11-22"), { a: { youtube: null, instagram: null, facebook: null, ig_denied: true } });
+  assert.deepEqual(noAt(await get(e, "views:2026-11-22")), { a: { youtube: null, instagram: null, facebook: null, ig_denied: true } });
   assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /reconnecting with insights permission/);
 });
 
@@ -238,4 +239,18 @@ test("test_live_commands_queue_for_the_laptop", async () => {
   await dispatch(e, "livenow", "", NOW); await dispatch(e, "livestop", "", NOW);
   assert.deepEqual((await get(e, "commands")).map((c) => [c.cmd, c.args]),
     [["live", ["https://www.twitch.tv/kaicenat"]], ["livenow", []], ["livestop", []]]);
+});
+
+test("test_views_are_live_and_split_per_youtube_channel", async () => {
+  const e = mkEnv();
+  const at = new Date(NOW.getTime() - 3600000).toISOString();
+  await put(e, "snapshot", { facebook: { enabled: false }, posts: [
+    { clip: "a", youtube_id: "Y1", youtube_at: at, channel: "GTA 6", instagram_id: "M1", instagram_at: at },
+    { clip: "myth-x", youtube_id: "Y2", youtube_at: at, channel: "Sumit" }] });
+  const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async (_e, ids) => ({ Y1: 120, Y2: 45 }) },
+                                               instagram: { insightsViews: async () => 33 } });
+  assert.match(v, /YouTube · GTA 6: 120 views on today's clips/);
+  assert.match(v, /YouTube · Sumit: 45 views on today's clips/);
+  assert.match(v, /Instagram: 33 views/);
+  assert.match(v, /\(live\)/);
 });

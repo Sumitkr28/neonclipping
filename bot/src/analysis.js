@@ -56,25 +56,36 @@ function earn(posts, campaigns) {
 
 const NO_CAMPAIGNS = "No campaigns set up, so no earnings estimate.\nAttach a clip to a campaign with /add <url> <campaign>, and define campaigns (rate per 1K views, min views, max payout, platforms) in the autopost config on the laptop.";
 
+const IG_LIVE_MAX = 10;  // live Instagram lookups per /views (one API call each; Workers allow 50 subrequests)
+
 // Facebook posting can be switched off on the laptop (facebook_enabled): then it is hidden everywhere
 export const fbOn = (snap) => !(snap && snap.facebook && snap.facebook.enabled === false);
 
 export const COMMANDS = {
   async views(env, args, now, deps = defaults) {
     const { snap, posts } = await load(env, now);
-    const live = recent(posts, now, 3 * DAY).filter((p) => p.youtube_id);
-    if (live.length) {
+    const week = recent(posts, now, 7 * DAY);
+    // live numbers on every /views (user: not the day's saved snapshot)
+    const yts = week.filter((p) => p.youtube_id);
+    if (yts.length) {
       try {
-        const stats = await deps.youtube.statistics(env, live.map((p) => p.youtube_id));
-        for (const p of live) if (stats[p.youtube_id] != null) p.yt = stats[p.youtube_id];
-      } catch { /* keep snapshot numbers */ }
+        const stats = await deps.youtube.statistics(env, yts.map((p) => p.youtube_id));
+        for (const p of yts) if (stats[p.youtube_id] != null) p.yt = stats[p.youtube_id];
+      } catch { /* keep the saved numbers */ }
+    }
+    for (const p of week.filter((x) => x.instagram_id).slice(0, IG_LIVE_MAX)) {
+      try { const v = await deps.instagram.insightsViews(env, p.instagram_id); if (v != null) p.ig = v; } catch { /* keep the saved number */ }
     }
     const sum = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0);
-    const week = recent(posts, now, 7 * DAY);
     const day = week.filter((p) => istDay(postedAt(p)) === istDay(now));
     // plain words: "13 / 13" read like a score (user, 2026-11-24)
-    const line = (name, k) => `${name}: ${n(sum(day, k))} views on today's clips · ${n(sum(week, k))} over the last 7 days`;
-    const out = ["👀 Views", line("YouTube", "yt"), line("Instagram", "ig"), ...(fbOn(snap) ? [line("Facebook", "fb")] : [])];
+    const line = (name, k, f = () => true) =>
+      `${name}: ${n(sum(day.filter(f), k))} views on today's clips · ${n(sum(week.filter(f), k))} over the last 7 days`;
+    const chans = [...new Set(yts.map((p) => p.channel || ""))];
+    const ytLines = chans.length > 1 || (chans[0] || "")  // one line per YouTube channel (user)
+      ? chans.map((c) => line(`YouTube · ${c || "other"}`, "yt", (p) => p.youtube_id && (p.channel || "") === c))
+      : [line("YouTube", "yt")];
+    const out = ["👀 Views (live)", ...ytLines, line("Instagram", "ig"), ...(fbOn(snap) ? [line("Facebook", "fb")] : [])];
     // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");

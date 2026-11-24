@@ -190,7 +190,7 @@ class Payload(Base):
         self.assertEqual(sorted(x["clip"] for x in s["posts"]), ["c1", "c2"])  # last 30 days only
         c2 = next(x for x in s["posts"] if x["clip"] == "c2")
         self.assertEqual(c2, {"clip": "c2", "job": "j", "title": "T", "viral": 70, "campaign": "Bobby VanRiper",
-                              "youtube_id": "v2", "youtube_at": PAST, "instagram_id": "m",
+                              "youtube_id": "v2", "youtube_at": PAST, "channel": "", "instagram_id": "m",
                               "instagram_link": "https://ig/p", "instagram_at": "2026-11-21T13:00:00Z",
                               "facebook_id": "", "facebook_at": ""})
         job = s["jobs"][0]
