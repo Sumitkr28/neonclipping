@@ -2204,8 +2204,8 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
         if cmd == "livenow":
             if not (state.get("live") or {}).get("id"):
                 return True, "No live stream is being watched."
-            Neon(config).live_clip_now(state["live"]["id"], 30)
-            return True, "✂️ Clipping the last 30 seconds."
+            Neon(config).live_clip_now(state["live"]["id"], 45)  # user: all clips 45 s
+            return True, "✂️ Clipping the last 45 seconds."
         if cmd == "livestop":
             if not (state.get("live") or {}).get("id"):
                 return True, "No live stream is being watched."

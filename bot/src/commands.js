@@ -10,7 +10,7 @@ const HELP = `🤖 SnipX bot
 /resume - restore posting
 /add <url> [campaign] - queue a video
 /live <url> - watch a live stream and clip its big moments
-/livenow - clip the last 30 seconds
+/livenow - clip the last 45 seconds
 /livestop - stop watching; the whole recording becomes clips too
 /approve <job> - approve a job
 /skip <clip id> - skip a clip (id from /queue or /clips <job>)

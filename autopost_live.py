@@ -1,4 +1,4 @@
-"""Live streams for autopost (user's choice): /live <link> starts watching, /livenow clips the last 30 s,
+"""Live streams for autopost (user's choice): /live <link> starts watching, /livenow clips the last 45 s,
 /livestop (or the stream ending) stops and turns everything recorded into clips with the full pipeline.
 
 NeonClipping records the stream and cuts a clip around every chat spike (live_session.py). This module adds
@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SAMPLE_SECONDS = 12
-BEFORE, AFTER = 16, 10  # ~26 s clips around each chat spike (user: 20-30 s Shorts)
+BEFORE, AFTER = 30, 15  # 45 s clips around each chat spike (user, 24 Nov: all clips 45 s)
 
 
 def stream_sample(url: str, out: Path, run=subprocess.run, seconds: int = SAMPLE_SECONDS) -> bool:
