@@ -196,19 +196,30 @@ JUDGE = ("Judge only what is in the video: action on screen (crash, chase, fail,
          "Walking, driving around, menus, loading or talking while nothing happens on screen is boring.")
 
 
+def _hms(s: int) -> str:
+    return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+
 def watch_moments(home: Path, url: str, video_title: str, duration: float, count: int, min_len: int, max_len: int,
-                  models: list[str], http=None, spoken: str = "", chunk: int = WATCH_CHUNK) -> list[dict]:
+                  models: list[str], http=None, spoken: str = "", chunk: int = WATCH_CHUNK,
+                  windows: list[tuple[int, int]] | None = None) -> list[dict]:
     """Gemini WATCHES the YouTube video (picture and sound) part by part and scores every strong moment; all of
     them, best first: [{'start','end','title','hook','score'}] (times 'HH:MM:SS' of the whole video).
-    The words alone missed what happens on screen, so the old text-only picks were often boring (user)."""
+    The words alone missed what happens on screen, so the old text-only picks were often boring (user).
+    `windows`: watch only these (start, end) spots, the best moment of each; default: the whole video in parts.
+    When Gemini stops answering part-way (the free key watches 8 h of YouTube a day), what it already found is kept."""
     found = []
-    for a in range(0, max(1, int(duration)), chunk):
-        b = min(int(duration), a + chunk) if duration else a + chunk
+    parts = windows or [(a, min(int(duration), a + chunk) if duration else a + chunk)
+                        for a in range(0, max(1, int(duration)), chunk)]
+    for a, b in parts:
+        a, b = int(a), int(b)
+        want = 1 if windows else count + 1
         prompt = "\n".join([
             "You are a top YouTube Shorts editor for gaming channels.",
             f'Watch this part of the video "{video_title}"' + (f" (spoken language code: {spoken})" if spoken else "")
-            + f", from {a // 3600:02d}:{a // 60 % 60:02d}:{a % 60:02d} to {b // 3600:02d}:{b // 60 % 60:02d}:{b % 60:02d}.",
-            f"Find up to {count + 1} moments that would make a gamer scrolling Shorts STOP and watch to the end. " + JUDGE,
+            + f", from {_hms(a)} to {_hms(b)}.",
+            f"Find up to {want} moment{'s' if want > 1 else ''} that would make a gamer scrolling Shorts STOP and "
+            "watch to the end. " + JUDGE,
             f"Each moment is {min_len} to {max_len} seconds long, starts right on the action (the first second must "
             "already be exciting) and ends just after the payoff. Fewer moments, or none, if this part is dull.",
             "score: 1-10, honest and strict (9-10 = could go viral, 7 = good, 5 = ordinary gameplay, 3 = boring).",
@@ -217,8 +228,13 @@ def watch_moments(home: Path, url: str, video_title: str, duration: float, count
             "start/end: HH:MM:SS on the video's own timeline.",
             'Reply with JSON only: {"moments":[{"start":"HH:MM:SS","end":"HH:MM:SS","title":"...","hook":"...","score":7}]}'])
         video = {"file_data": {"file_uri": url}, "video_metadata": {"start_offset": f"{a}s", "end_offset": f"{b}s"}}
-        found += _run(home, prompt, models, http, schema=WATCH_SCHEMA, timeout=300, media=[video],
-                      parse=lambda r: [dict(m) for m in r["moments"]])[0]
+        try:
+            found += _run(home, prompt, models, http, schema=WATCH_SCHEMA, timeout=300, media=[video],
+                          parse=lambda r: [dict(m) for m in r["moments"]])[0]
+        except GeminiError:
+            if not found:
+                raise
+            break  # daily limit or overload part-way: keep what was already watched
     return sorted(found, key=lambda m: -int(m.get("score") or 0))
 
 

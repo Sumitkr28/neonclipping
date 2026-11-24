@@ -263,18 +263,24 @@ def _rating(ratings: dict, c: Clip) -> dict | None:
     return next((ratings[x] for x in (c.id, *reversed(c.was)) if x in ratings), None)
 
 
-RESERVE_MOMENTS = 2  # extra clips per video: the next best replaces a clip that fails the boring check
+SPARE_MOMENTS = 3  # next-best moments kept per video, not made: one is made each time a clip fails the boring check
 RATE_BUDGET = 240  # seconds per run for the boring check; the rest wait for the next run
 RATE_TRIES = 6  # Gemini is often overloaded: after this many failures a clip passes unrated (never blocked forever)
 
 
+def _group(state: dict, job_id: str) -> str:
+    """A video's first job: spare clips made later are separate NeonClipping jobs that point back to it."""
+    return (state["jobs"].get(job_id) or {}).get("parent") or job_id
+
+
 def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, gemini=autopost_gemini,
-               budget: float = RATE_BUDGET, clock=time.monotonic) -> list[str]:
-    """The boring check (user, 24 Nov): Gemini watches every finished clip before it can be posted."""
+               budget: float = RATE_BUDGET, clock=time.monotonic, neon=None) -> list[str]:
+    """The boring check (user, 24 Nov): Gemini watches every finished clip before it can be posted. A clip under
+    min_clip_score is replaced by the video's next spare moment (user: delete it and find another best part)."""
     if not config.get("rate_clips"):
         return []
     ratings, lines, started = state.setdefault("ratings", {}), [], clock()
-    for job_id, job in state["jobs"].items():
+    for job_id, job in list(state["jobs"].items()):
         for c in job_clips(job_id, data, source_key(job)):
             if (any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
                     or not (data / f"{c.id}.mp4").exists()):
@@ -283,12 +289,33 @@ def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, 
                 return lines + ["Boring check: time budget spent, the other clips wait for the next run"]
             title = (state.get("titles", {}).get(c.id) or {}).get("title") or c.title
             try:
-                ratings[c.id] = gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
-                lines.append(f"Boring check: {c.id} rated {ratings[c.id]['score']}/10 ({ratings[c.id]['why']})")
+                r = ratings[c.id] = gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
+                lines.append(f"Boring check: {c.id} rated {r['score']}/10 ({r['why']})")
             except Exception as e:  # never let it stop posting
                 if _attempt(state, c.id, "rate") >= RATE_TRIES:
                     ratings[c.id] = {"score": None, "why": f"not rated: {e}"}
                 lines.append(f"Boring check for {c.id} failed: {e}")
+                continue
+            g = state["jobs"][_group(state, job_id)]
+            if r["score"] < config.get("min_clip_score", 7) and g.get("spares"):
+                g["spares_owed"] = g.get("spares_owed", 0) + 1
+    for gid, g in list(state["jobs"].items()):  # make the owed spares (a failed make is retried next run)
+        while g.get("spares_owed") and g.get("spares"):
+            try:
+                neon = neon or Neon(config, data)
+                neon.ensure_running()
+                child = neon.make({**g["make_body"], "moments": [g["spares"][0]]})
+            except Exception as e:
+                lines.append(f"Making a spare clip for {gid} failed, retrying next run: {e}")
+                break
+            g["spares"].pop(0)
+            g["spares_owed"] -= 1
+            state["jobs"][child] = {**{k: g[k] for k in ("url", "title", "channel", "video_id", "handle", "lang", "layout")
+                                       if k in g}, "parent": gid, "approved": g.get("approved", False),
+                                    "added": _iso(datetime.now(UTC))}
+            lines.append(f"Boring check: making the next best moment of {gid} instead ({child})")
+        if g.get("spares_owed") and not g.get("spares"):
+            g.pop("spares_owed")  # no spares left: this video simply posts fewer clips
     return lines
 
 
@@ -339,11 +366,12 @@ def candidates(state: dict, config: dict, data: Path = DATA,
         eligible.sort(key=lambda c: _rating(ratings, c)["score"] or 0, reverse=True)
         cap, room = config["make"]["count"], {}
         for p in state["posts"].values():
-            room[p.get("job")] = room.get(p.get("job"), 0) + 1
+            g = _group(state, p.get("job") or "")
+            room[g] = room.get(g, 0) + 1
         top = []
         for c in eligible:
-            if room.get(c.job, 0) < cap:
-                room[c.job] = room.get(c.job, 0) + 1
+            if room.get(_group(state, c.job), 0) < cap:
+                room[_group(state, c.job)] = room.get(_group(state, c.job), 0) + 1
                 top.append(c)
         eligible = top
     kept: list[Clip] = []
@@ -924,6 +952,72 @@ def spread(start: float, end: float, text: str) -> list[dict]:
             for k, w in enumerate(ws)]
 
 
+WATCH_ALL_MAX = 3600  # longer videos: Gemini watches only the caption hot spots (free key: 8 h of YouTube a day)
+HOT_SPOTS, HOT_CHUNK, SPOT_PAD = 12, 3 * 3600, 40  # spots, seconds of captions per request, context each side
+
+
+def hot_spots(lines: list, title: str, duration: float, m: dict, models: list[str], lang: str, home: Path,
+              gem=autopost_gemini) -> list[tuple[int, int]]:
+    """Long videos (user: don't watch 12 hours): Gemini reads the captions, cheap text, 3 hours per request, and
+    names the spots worth watching; each gets SPOT_PAD s on both sides so the watcher can find the best cut."""
+    import aiparts
+    groups: dict[int, list[str]] = {}
+    for t, s in lines:
+        groups.setdefault(int(t // HOT_CHUNK), []).append(f"[{aiparts.hms(t)}] {s}")
+    per = max(3, -(-HOT_SPOTS // max(1, len(groups))))
+    spots = []
+    for part in groups.values():
+        try:
+            raw = gem.pick_moments(home, title, "\n".join(part), per, m["min_len"], m["max_len"], models, spoken=lang)
+        except autopost_gemini.GeminiError:
+            continue  # the other parts still count
+        for r in raw:
+            a, b = aiparts.parse_time(r.get("start")), aiparts.parse_time(r.get("end"))
+            if a is not None and b is not None and b > a:
+                spots.append((max(0, int(a) - SPOT_PAD), min(int(duration or b + SPOT_PAD), int(b) + SPOT_PAD)))
+    return sorted(spots)
+
+
+PART_PAD = 2.0  # seconds kept around each moment in the parts-only download
+
+
+def fetch_parts(url: str, moments: list[dict], words: list[dict], data: Path, height: int = 720
+                ) -> tuple[str, list[dict], list[dict]]:
+    """Download only these moments (user: a 12-hour video in minutes, not hours) and join them into one source
+    file, data/<sid>.mp4, that NeonClipping makes clips from. Returns (sid, moments and caption words moved onto
+    the joined file's timeline). Cuts are re-encoded on the exact second so the captions stay in sync."""
+    import tempfile
+    import uuid
+    import standalone
+    import ytdl
+    from autopost_cover import _duration
+    from yt_dlp.utils import download_range_func
+    sid, out_moments, out_words, t, files = uuid.uuid4().hex, [], [], 0.0, []
+    with tempfile.TemporaryDirectory(dir=data) as d:
+        for n, mo in enumerate(moments):
+            a, b = max(0.0, mo["start"] - PART_PAD), mo["end"] + PART_PAD
+            with ytdl.YDL({"format": standalone.source_format(height), "merge_output_format": "mp4",
+                           "outtmpl": str(Path(d) / f"{n}.%(ext)s"), "force_keyframes_at_cuts": True,
+                           "download_ranges": download_range_func(None, [(a, b)])}) as y:
+                y.download([url])
+            f = Path(d) / f"{n}.mp4"
+            length = _duration(f)
+            shift = t - a
+            out_moments.append({**mo, "start": mo["start"] + shift, "end": min(mo["end"] + shift, t + length)})
+            out_words += [{**w, "start": w["start"] + shift, "end": w["end"] + shift}
+                          for w in words if a <= w["start"] and w["end"] <= b]
+            files.append(f)
+            t += length
+        (Path(d) / "parts.txt").write_text("".join(f"file '{f.as_posix()}'\n" for f in files), encoding="utf-8")
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(Path(d) / "parts.txt"),
+                            "-c", "copy", "-movflags", "+faststart", str(data / f"{sid}.mp4")],
+                           capture_output=True, text=True, timeout=900)
+        if r.returncode:
+            (data / f"{sid}.mp4").unlink(missing_ok=True)
+            raise RuntimeError(f"could not join the downloaded parts: {r.stderr[-200:]}")
+    return sid, out_moments, out_words
+
+
 def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
                  gem=autopost_gemini) -> tuple[list[dict], list[dict] | None] | None:
     """Gemini picks the moments from YouTube's captions: (moments best first, English caption words inside
@@ -937,14 +1031,18 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
         return None
     english = lang.split("-")[0] in ("en", "")
     m, models = config["make"], config["gemini_models"]
-    want = m["count"] + (RESERVE_MOMENTS if config.get("rate_clips") else 0)  # reserves replace boring clips
+    want = m["count"] + (SPARE_MOMENTS if config.get("rate_clips") else 0)  # spares replace boring clips
     try:
-        transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in aiparts.transcript_lines(words))
+        lines = aiparts.transcript_lines(words)
+        transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in lines)
         raw = []
         if getattr(gem, "watch_moments", None) and (vid := re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", url)):
             try:  # Gemini WATCHES the video: the words alone missed what happens on screen (user: boring clips)
+                spots = hot_spots(lines, title, duration, m, models, lang, home, gem) if duration > WATCH_ALL_MAX else None
+                if spots == []:
+                    raise autopost_gemini.GeminiError("no hot spots found in the captions")
                 raw = gem.watch_moments(home, f"https://www.youtube.com/watch?v={vid.group(1)}", title, duration,
-                                        want, m["min_len"], m["max_len"], models, spoken=lang)
+                                        want, m["min_len"], m["max_len"], models, spoken=lang, windows=spots)
             except autopost_gemini.GeminiError:
                 raw = []
         if not raw:  # it could not: pick from the words, as before
@@ -1000,9 +1098,10 @@ def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layo
 
 
 def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, say=None,
-              known: dict | None = None, pick=None) -> str:
+              known: dict | None = None, pick=None, fetch=fetch_parts) -> str:
     """`known` is the real state, so a repeat video is refused even though `state` is a scratch.
-    `pick(url, title, config)`: pick_moments, or None for NeonClipping's own moment finder."""
+    `pick(url, title, config)`: pick_moments, or None for NeonClipping's own moment finder.
+    With `parts_only` on, only the picked moments are downloaded (`fetch`); else, or if that fails, the whole video."""
     neon = neon or Neon(config)
     details = info(url)  # first: if this fails, no NeonClipping job is left untracked
     _refuse_known(known if known is not None else state, url, details[2])
@@ -1010,39 +1109,57 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
         say("Gemini is choosing the best moments...")
     picked = pick(url, details[0], config) if pick else None  # before the download: a failure leaves nothing behind
     neon.ensure_running()
-    if say:
-        say("Downloading the video... this can take several minutes.")
-    link_job = neon.link(url)
-    deadline = time.monotonic() + 30 * 60
-    while True:
-        j = neon.job(link_job)
-        if j.get("status") == "done":
-            break
-        if j.get("status") == "error":
-            raise RuntimeError(j.get("error") or "download failed")
-        if time.monotonic() > deadline:
-            raise TimeoutError("download took longer than 30 minutes")
-        time.sleep(3)
+    sid, link_job = "", ""
+    moments, english = (picked[0], picked[1]) if picked else ([], [])
+    if picked and config.get("parts_only"):
+        if say:
+            say(f"Downloading only the {len(moments)} best moments...")
+        try:
+            sid, moments, english = fetch(url, moments, english or [], neon.data,
+                                          config["make"].get("source_height") or 720)
+        except Exception as e:  # never lose the add: fall back to the whole video
+            if say:
+                say(f"Parts-only download failed ({str(e)[:80]}); downloading the whole video instead.")
+    if not sid:
+        if say:
+            say("Downloading the video... this can take several minutes.")
+        link_job = neon.link(url)
+        deadline = time.monotonic() + 30 * 60
+        while True:
+            j = neon.job(link_job)
+            if j.get("status") == "done":
+                break
+            if j.get("status") == "error":
+                raise RuntimeError(j.get("error") or "download failed")
+            if time.monotonic() > deadline:
+                raise TimeoutError("download took longer than 30 minutes")
+            time.sleep(3)
+        sid = j["id"]
     # user's choice: gameplay on top / webcam below; no webcam -> fill the 9:16 frame (sides cropped, no empty bars)
     body = {**config["make"], "url": url, "layout": config.get("layout_no_facecam", "fill")}
     try:
-        fc = neon.detect(j["id"])
+        fc = neon.detect(sid)
     except Exception:  # no facecam info is fine: the no-facecam layout works for any video
         fc = {}
     if fc.get("found") and fc.get("confidence", 0) >= 0.5:
         body.update(layout=config.get("layout_facecam", "bottom"), cam=fc["cam"], game=fc["game"])
+    spares = []
     if picked:
-        moments, english, _ = picked
         # make from the downloaded source with its English captions imported: NeonClipping then never looks
         # the video up on YouTube again (fewer lookups, fewer bot checks)
         if english:
-            neon.import_words(j["id"], english)
+            neon.import_words(sid, english)
         del body["url"]
-        body.update(moments=moments, id=j["id"], language="en")  # the language the captions were imported under
+        n = config["make"]["count"] if config.get("rate_clips") else len(moments)
+        spares = moments[n:]  # user: make only the clips needed; a spare is made when one fails the boring check
+        body.update(moments=moments[:n], id=sid, language="en")  # the language the captions were imported under
     if config.get("credit_on_screen") and details[1]:  # credited, edited clip, not a bare re-upload
         body["credit"] = f"Clip: {details[1]}"[:46]
     job = neon.make(body)
     _record_job(job, url, state, config, details, body["layout"], link_job)
+    if spares:
+        state["jobs"][job]["spares"] = spares
+        state["jobs"][job]["make_body"] = {k: v for k, v in body.items() if k != "moments"}
     if source_handle(url):
         state["jobs"][job]["handle"] = source_handle(url)
     if picked and picked[2]:
@@ -1061,6 +1178,9 @@ def adopt(job: str, state: dict, config: dict, info=source_info, data: Path = DA
 def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
     first = not any(j.get("approved") for j in state["jobs"].values())
     state["jobs"][job]["approved"] = True
+    for j in state["jobs"].values():  # its spare clips (made after a boring one) go with it
+        if j.get("parent") == job:
+            j["approved"] = True
     if first:
         config["review"] = False
         _write_json_atomic(home / "config.json", config)
@@ -1917,7 +2037,7 @@ def _clips_ready_events(state: dict, config: dict, data: Path, home: Path, event
     sent = state.setdefault("clips_ready_sent", [])
     gem = titles_on(config, home)
     for jid, j in state["jobs"].items():
-        if j.get("approved") or jid in sent:
+        if j.get("approved") or jid in sent or j.get("parent"):  # a spare clip is approved with its video
             continue
         clips = job_clips(jid, data, source_key(j))
         if not clips or (gem and any(c.ai and c.id not in state.get("titles", {}) for c in clips)):
@@ -2034,7 +2154,7 @@ def _limit_reset(error: str, now: datetime) -> datetime | None:
 
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
     """Make the next missing mythology Short (one day ahead) and schedule it on the mythology channel."""
-    config, now = load_config(home), now or datetime.now(UTC)
+    config, now, began = load_config(home), now or datetime.now(UTC), time.monotonic()
     target = myth_target(load_state(home), config, now) or (now.astimezone(IST) + timedelta(days=1)).date()
     day = target.isoformat()
     try:
@@ -2049,7 +2169,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         m = config.get("mythology") or {}
         h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
         pub = datetime(target.year, target.month, target.day, h, mi, tzinfo=IST)
-        if pub - datetime.now(UTC) < timedelta(minutes=30):  # took too long for its day: the next day
+        if pub - (now + timedelta(seconds=time.monotonic() - began)) < timedelta(minutes=30):  # took too long for its day: the next day
             pub += timedelta(days=1)
         if not m.get("enabled"):  # sample: stays private until the user approves it
             pub = None

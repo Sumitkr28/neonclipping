@@ -18,11 +18,12 @@ class WatchFirst(unittest.TestCase):
         calls = {}
 
         def pick(home, title, transcript, count, mn, mx, models, spoken=""):
-            calls["words"] = count
+            calls.setdefault("words", []).append(count)
             return [dict(r) for r in RAW]
 
-        def watch_moments(home, url, title, duration, count, mn, mx, models, spoken=""):
+        def watch_moments(home, url, title, duration, count, mn, mx, models, spoken="", windows=None):
             calls["watch"] = (url, count)
+            calls["windows"] = windows
             return watch()
         return types.SimpleNamespace(pick_moments=pick, watch_moments=watch_moments, translate=None), calls
 
@@ -30,7 +31,7 @@ class WatchFirst(unittest.TestCase):
         g, calls = self.gem(lambda: [{"start": "00:01:00", "end": "00:01:30", "title": "Crash", "hook": "h", "score": 9}])
         cfg = {**CONFIG, "rate_clips": True}
         moments, _, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", cfg, words_of=words_of("en"), gem=g)
-        self.assertEqual(calls["watch"], ("https://www.youtube.com/watch?v=6y23cQpanKA", 2 + autopost.RESERVE_MOMENTS))
+        self.assertEqual(calls["watch"], ("https://www.youtube.com/watch?v=6y23cQpanKA", 2 + autopost.SPARE_MOMENTS))
         self.assertNotIn("words", calls)
         self.assertEqual([m["title"] for m in moments], ["Crash"])
 
@@ -39,8 +40,17 @@ class WatchFirst(unittest.TestCase):
             raise autopost_gemini.GeminiError("busy", transient=True)
         g, calls = self.gem(down)
         moments, _, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG, words_of=words_of("en"), gem=g)
-        self.assertEqual(calls["words"], 2)
+        self.assertEqual(calls["words"], [2])
         self.assertEqual(len(moments), 2)
+
+    def test_a_long_video_is_watched_only_at_its_caption_hot_spots(self):
+        g, calls = self.gem(lambda: [{"start": "00:01:40", "end": "00:02:20", "title": "Crash", "hook": "h", "score": 9}])
+        long_words = [{"start": i * 5.0, "end": i * 5.0 + 0.4, "text": f"w{i}"} for i in range(int(4 * 3600 / 5))]
+        autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG,
+                              words_of=lambda url: (long_words, "en", 4 * 3600.0), gem=g)
+        self.assertEqual(len(calls["words"]), 2)  # 4 hours of captions: 2 text requests of 3 hours at most
+        self.assertTrue(calls["windows"])  # then only the spots are watched, with context around each
+        self.assertIn((100 - autopost.SPOT_PAD, 140 + autopost.SPOT_PAD), calls["windows"])
 
 
 class BoringCheck(unittest.TestCase):
@@ -85,5 +95,86 @@ class BoringCheck(unittest.TestCase):
         self.assertEqual(len(eligible), 2)
 
 
+class Spares(unittest.TestCase):
+    """User: make only the clips needed; when one is boring, make the next best moment instead."""
+
+    def test_a_boring_clip_makes_the_next_spare_once_and_it_is_approved_with_its_video(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            (data / "J.state.json").write_text(json.dumps({"status": "done", "clips": [
+                {"file": "A", "title": "Big jump A", "hook": "h", "axes": {"ai": 1}, "viral": 50, "start": 0, "end": 40}]}))
+            (data / "A.mp4").write_bytes(b"x")
+            state = {"jobs": {"J": {"approved": False, "url": "u", "title": "V", "spares": [{"start": 90, "end": 130}],
+                                    "make_body": {"id": "S", "layout": "fill"}}}, "skipped": {}, "posts": {}, "titles": {}}
+            config = {"rate_clips": True, "min_clip_score": 7, "gemini_models": ["m"], "make": {"count": 1}}
+            made = []
+            neon = types.SimpleNamespace(ensure_running=lambda: None, make=lambda body: made.append(body) or "K")
+            gem = types.SimpleNamespace(rate_clip=lambda *a: {"score": 2, "why": "walking"})
+            autopost.rate_clips(state, config, data, Path("."), gem, neon=neon)
+            autopost.rate_clips(state, config, data, Path("."), gem, neon=neon)  # already rated: nothing new
+            self.assertEqual(made, [{"id": "S", "layout": "fill", "moments": [{"start": 90, "end": 130}]}])
+            self.assertEqual((state["jobs"]["K"]["parent"], state["jobs"]["J"]["spares"]), ("J", []))
+            autopost.approve("J", state, {"review": True}, Path(d))
+            self.assertTrue(state["jobs"]["K"]["approved"])
+
+
+class FetchParts(unittest.TestCase):
+    """Only the chosen moments are downloaded and joined; times and captions move onto the joined file."""
+
+    def test_moments_and_words_map_onto_the_joined_file(self):
+        import subprocess
+        import ytdl
+        from unittest import mock
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def download(self, urls):
+                r = next(iter(self.opts["download_ranges"]({}, None)))
+                out = self.opts["outtmpl"].replace("%(ext)s", "mp4")
+                length = r["end_time"] - r["start_time"]
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=d={length}:s=160x120:r=10",
+                                "-f", "lavfi", "-i", f"sine=d={length}", "-shortest", "-c:v", "libx264", "-c:a", "aac", out],
+                               check=True, capture_output=True)
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ytdl, "YDL", FakeYDL):
+            moments = [{"start": 100.0, "end": 110.0, "title": "a"}, {"start": 500.0, "end": 506.0, "title": "b"}]
+            words = [{"start": 101.0, "end": 101.5, "text": "hi"}, {"start": 503.0, "end": 503.4, "text": "yo"},
+                     {"start": 300.0, "end": 300.4, "text": "outside"}]
+            sid, ms, ws = autopost.fetch_parts("u", moments, words, Path(d), 720)
+            pad = autopost.PART_PAD
+            self.assertAlmostEqual(ms[0]["start"], pad, places=1)
+            self.assertAlmostEqual(ms[1]["start"], (10 + 2 * pad) + pad, places=1)  # after the first part
+            self.assertEqual([w["text"] for w in ws], ["hi", "yo"])
+            self.assertAlmostEqual(ws[1]["start"], ms[1]["start"] + 3, places=1)
+            from autopost_cover import _duration
+            self.assertAlmostEqual(_duration(Path(d) / f"{sid}.mp4"), (10 + 2 * pad) + (6 + 2 * pad), delta=0.3)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchKeepsWhatItSaw(unittest.TestCase):
+    def test_the_daily_limit_part_way_keeps_the_moments_already_found(self):
+        calls = []
+
+        def http(req):
+            calls.append(req)
+            if len(calls) > 1:
+                return json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "limit"}}).encode()
+            text = json.dumps({"moments": [{"start": "00:00:10", "end": "00:00:50", "title": "t", "hook": "h", "score": 8}]})
+            return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode()
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gemini_key.txt").write_text("k")
+            found = autopost_gemini.watch_moments(Path(d), "https://www.youtube.com/watch?v=x", "T", 3600, 3, 40, 45,
+                                                  ["m"], http=http, chunk=1200)
+        self.assertEqual([m["score"] for m in found], [8])
+        self.assertEqual(len(calls), 2)  # stopped at the first refusal, did not try the third part
