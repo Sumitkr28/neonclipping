@@ -196,3 +196,17 @@ class GeminiAppThumbnails(unittest.TestCase):
                               studio=studio, gem=None, app=app)
         self.assertEqual(calls, [("draw", True), ("thumb", "VA", "a-cover.jpg")])
         self.assertTrue(state["posts"]["a"]["youtube"]["studio"])
+
+    def test_app_mode_runs_on_its_own_and_never_composes_a_cover(self):
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        (d / "a.mp4").write_bytes(b"x")
+        made = []
+        state = {"skipped": {}, "titles": {}, "posts": {"a": {"title": "t", "youtube": {"video_id": "VA", "publish_at": LATER}}}}
+        config = {"covers": "gemini_app", "facebook_enabled": False}
+        with mock.patch.object(autopost, "_studio_step") as step, mock.patch.object(autopost, "_sync_youtube_thumbnails"):
+            autopost._run_covers(state, config, NOW, None, None, d, d, lambda m: None, make=lambda *a: made.append(a))
+        step.assert_called_once()  # the Gemini app thumbnail step runs every run, not only by hand
+        self.assertEqual(autopost._instagram_cover("a", state["posts"]["a"], config, None, d, d, lambda m: None,
+                                                   make=lambda *a: made.append(a)), "")
+        self.assertEqual(made, [])  # the user rejected self-made covers: only the Gemini app image is ever used

@@ -1772,7 +1772,7 @@ def _instagram_cover(cid: str, post: dict, config: dict, fb, home: Path, data: P
     unpublished Facebook Page photo. "" (default frame) on any problem: never blocks the Reel."""
     if not config.get("covers"):
         return ""
-    img = _cover_file(cid, post, data, log, False if config.get("covers") == "studio" else make, text)
+    img = _cover_file(cid, post, data, log, False if _drawn_covers(config) else make, text)
     if not img:
         return ""
     try:
@@ -1782,13 +1782,18 @@ def _instagram_cover(cid: str, post: dict, config: dict, fb, home: Path, data: P
         return ""
 
 
+def _drawn_covers(config: dict) -> bool:
+    """"studio" and "gemini_app": the thumbnail is drawn by Gemini (Studio or the user's app), never composed here."""
+    return config.get("covers") in ("studio", "gemini_app")
+
+
 def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, data: Path, log, make=None) -> None:
     """User's choice: an attractive cover (big hook text + the streamer's reaction) on every YouTube Short
     and Facebook Reel that is not public yet. Never blocks a post: MAX_ATTEMPTS tries per platform,
     then the post keeps its default frame."""
     if not config.get("covers") or state.get("bot_paused"):
         return
-    studio = config.get("covers") == "studio"
+    studio = _drawn_covers(config)
     if studio:
         _studio_step(state, config, now, yt, home, data, log)
         _sync_youtube_thumbnails(state, now, yt, home, data, log)
@@ -1807,8 +1812,7 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
         todo = [t for t in todo if state.get("attempts", {}).get(cid, {}).get(f"{t[0]}_cover", 0) < MAX_ATTEMPTS]
         if not todo or not (data / f"{cid}.mp4").exists():
             continue
-        img = _cover_file(cid, p, data, log, False if config.get("covers") == "studio" else make,
-                          _cover_text(state, cid, p))
+        img = _cover_file(cid, p, data, log, False if studio else make, _cover_text(state, cid, p))
         if not img:
             continue
         for name, rec, put in todo:
