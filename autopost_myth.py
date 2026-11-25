@@ -289,6 +289,20 @@ GRAB_IMAGE = """(() => { const r = [...document.querySelectorAll('model-response
   c.getContext('2d').drawImage(i, 0, 0); return c.toDataURL('image/png').split(',')[1]; })()"""  # blob: images cannot be fetched
 
 
+def _open_gemini(page, sleep=time.sleep, tries: int = 6) -> None:
+    """Open the Gemini app and focus its prompt box, waiting up to tries*5 s: a slow load once failed a thumbnail."""
+    page.send("Page.navigate", url="https://gemini.google.com/app")
+    for _ in range(tries):
+        sleep(5)
+        try:
+            page.send("Page.setWebLifecycleState", state="active")  # the window is minimised: keep the tab running
+        except autopost_studio.StudioError:
+            pass  # still loading: it renders anyway
+        if page.eval(TYPE_BOX):
+            return
+    raise MythError("could not focus Gemini's prompt box (signed out?)")
+
+
 def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = 180) -> Path:
     """Have the user's Gemini app (AI Pro) draw one image for `prompt` and save it as PNG at `out` (user, 25 Nov:
     thumbnails from the Gemini app, 9:16, like the mythology videos). About 15-20 s per image."""
@@ -300,11 +314,7 @@ def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int 
         except (autopost_studio.StudioError, OSError) as e:
             raise MythError(f"the Studio Chrome is not reachable: {e}") from None
     try:
-        page.send("Page.navigate", url="https://gemini.google.com/app")
-        sleep(8)
-        page.send("Page.setWebLifecycleState", state="active")  # the window is minimised: keep the tab running
-        if not page.eval(TYPE_BOX):
-            raise MythError("could not focus Gemini's prompt box (signed out?)")
+        _open_gemini(page, sleep)
         page.send("Input.insertText", text=prompt)
         sleep(1)
         if not page.eval(CLICK_LABEL, "^Send message$"):
@@ -337,14 +347,7 @@ def ask_gemini_app(question: str, page=None, sleep=time.sleep, wait: int = 180) 
         except (autopost_studio.StudioError, OSError) as e:
             raise MythError(f"the Studio Chrome is not reachable: {e}") from None
     try:
-        page.send("Page.navigate", url="https://gemini.google.com/app")
-        sleep(8)
-        try:
-            page.send("Page.setWebLifecycleState", state="active")
-        except autopost_studio.StudioError:
-            pass  # still loading: it renders anyway
-        if not page.eval(TYPE_BOX):
-            raise MythError("could not focus Gemini's prompt box (signed out?)")
+        _open_gemini(page, sleep)
         page.send("Input.insertText", text=question)
         sleep(1)
         if not page.eval(CLICK_LABEL, "^Send message$"):

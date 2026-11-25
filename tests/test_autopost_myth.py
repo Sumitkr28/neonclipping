@@ -220,3 +220,29 @@ class AssemblyTest(Temp):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeminiPromptBoxWaits(unittest.TestCase):
+    """25 Nov: a slow Gemini page cost a thumbnail one of its 3 tries; the prompt box is now waited for."""
+
+    class Page:
+        def __init__(self, ready_after):
+            self.left, self.sent = ready_after, []
+
+        def send(self, method, **kw):
+            self.sent.append(method)
+            if method == "Page.setWebLifecycleState":
+                raise autopost_studio.StudioError("Inspected target navigated")  # happens while the page loads
+
+        def eval(self, js, *args):
+            self.left -= 1
+            return self.left < 0
+
+    def test_a_slow_page_is_waited_for(self):
+        page = self.Page(ready_after=3)
+        M._open_gemini(page, sleep=lambda s: None)
+        self.assertEqual(page.sent[0], "Page.navigate")
+
+    def test_a_page_without_the_box_still_fails(self):
+        with self.assertRaises(M.MythError):
+            M._open_gemini(self.Page(ready_after=99), sleep=lambda s: None)
