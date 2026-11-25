@@ -1802,8 +1802,33 @@ def _run_covers(state: dict, config: dict, now: datetime, yt, fb, home: Path, da
         save_state(state, home)
 
 
+THUMB_SCENES = ("a sunny Vice City beach", "a luxury yacht deck on turquoise water", "a rooftop pool party at sunset",
+                "Ocean Drive at golden hour beside a sports car", "a beach volleyball court", "a jet ski dock in Vice City")
+THUMB_LOOKS = ("a red bikini", "a white bikini", "a neon pink bikini", "a black bikini with a sarong",
+               "a blue striped bikini", "a leopard-print bikini", "a yellow bikini with sunglasses")
+THUMB_POSES = ("walking away, seen from behind", "looking back over her shoulder", "standing in profile",
+               "leaning on a railing")
+
+
+def app_thumb_prompt(title: str, key: str) -> str:
+    """The user's thumbnail style (25 Nov): a bikini girl in a realistic GTA 6 scene, a different bikini, scene and
+    pose per clip, glowing outline, arrow and the clip's title as big text, for every Short. Always an adult
+    video-game character, never explicit."""
+    text = re.sub(r"\s*#\S+", "", title)
+    text = re.sub(r"\s+in GTA ?(6|VI)\b", "", text, flags=re.I)
+    text = re.sub(r"[^\w\s?!'.,-]", "", text).strip().upper()[:34].strip() or "WATCH THIS"
+    n = sum(map(ord, key))  # the same clip always gets the same scene; clips differ
+    return ("Create an image, vertical 9:16 portrait: a photorealistic GTA 6 in-game screenshot (realistic 3D game "
+            "graphics, cinematic lighting, sharp detail; not a drawing, not a cartoon), as a YouTube Shorts thumbnail. "
+            f"An attractive adult woman video-game character in {THUMB_LOOKS[n // 6 % len(THUMB_LOOKS)]} on "
+            f"{THUMB_SCENES[n % len(THUMB_SCENES)]}, {THUMB_POSES[n // 42 % len(THUMB_POSES)]}, with a glowing white "
+            "outline around her; a man in a floral shirt watching her in the foreground. Big bold white text with a thick black outline "
+            f"at the top: '{text}', and a white hand-drawn arrow pointing at her. Bright saturated colours. Tasteful, "
+            "not explicit.")
+
+
 def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data: Path, log, studio=None,
-                 gem=autopost_gemini, per_run: int = 1) -> None:
+                 gem=autopost_gemini, per_run: int = 1, app=None) -> None:
     """User's choice, for every scheduled Short: YouTube Studio's Gemini thumbnail (best of its designs, picked
     by Gemini, with a GTA VI badge and a small caption) and the game title "Grand Theft Auto VI". Drives the
     Studio Chrome (autopost_studio); slow (minutes per Short), so `per_run` Shorts per run, MAX_ATTEMPTS each.
@@ -1829,16 +1854,23 @@ def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data:
             continue
         done += 1
         try:
-            designs = studio.gemini_designs(y["video_id"], data / "studio_thumbs")
-            best = 0
-            if len(designs) > 1:
-                try:
-                    best = gem.choose_image(home, p.get("title", ""), designs, config["gemini_models"])
-                except Exception as e:
-                    log(f"Gemini could not compare the designs for {cid}, using the first: {e!r}")
             out = data / f"{cid}-cover.jpg"
-            autopost_cover.caption_image(designs[best], _cover_text(state, cid, p), out,
-                                         logo=data / "assets" / "gta6_logo.png")
+            if config.get("covers") == "gemini_app":  # user (25 Nov): the Gemini app draws it, 9:16, its own big text
+                app = app or __import__("autopost_myth")
+                label = (state.get("titles", {}).get(cid) or {}).get("thumb") or p.get("title", "")  # user: not always a question
+                designs, best = [app.gemini_image(app_thumb_prompt(label, cid),
+                                                  data / "studio_thumbs" / f"{y['video_id']}_app.png")], 0
+                autopost_cover.caption_image(designs[0], "", out, badge=False)  # 1080x1920 JPEG, nothing added
+            else:
+                designs = studio.gemini_designs(y["video_id"], data / "studio_thumbs")
+                best = 0
+                if len(designs) > 1:
+                    try:
+                        best = gem.choose_image(home, p.get("title", ""), designs, config["gemini_models"])
+                    except Exception as e:
+                        log(f"Gemini could not compare the designs for {cid}, using the first: {e!r}")
+                autopost_cover.caption_image(designs[best], _cover_text(state, cid, p), out,
+                                             logo=data / "assets" / "gta6_logo.png")
             yt.set_thumbnail(home, y["video_id"], out)
         except Exception as e:
             n = _attempt(state, cid, "studio")

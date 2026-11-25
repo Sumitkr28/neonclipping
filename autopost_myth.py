@@ -283,6 +283,47 @@ def _ready(page, sleep) -> dict:
     return page.eval(STATE) or {}
 
 
+GRAB_IMAGE = """(() => { const r = [...document.querySelectorAll('model-response')].pop();
+  const i = r && [...r.querySelectorAll('img')].find(i => i.naturalWidth > 400 && i.complete); if (!i) return null;
+  const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight;
+  c.getContext('2d').drawImage(i, 0, 0); return c.toDataURL('image/png').split(',')[1]; })()"""  # blob: images cannot be fetched
+
+
+def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = 180) -> Path:
+    """Have the user's Gemini app (AI Pro) draw one image for `prompt` and save it as PNG at `out` (user, 25 Nov:
+    thumbnails from the Gemini app, 9:16, like the mythology videos). About 15-20 s per image."""
+    own = page is None
+    if own:
+        try:
+            autopost_studio.ensure_chrome()
+            page = Tab()
+        except (autopost_studio.StudioError, OSError) as e:
+            raise MythError(f"the Studio Chrome is not reachable: {e}") from None
+    try:
+        page.send("Page.navigate", url="https://gemini.google.com/app")
+        sleep(8)
+        page.send("Page.setWebLifecycleState", state="active")  # the window is minimised: keep the tab running
+        if not page.eval(TYPE_BOX):
+            raise MythError("could not focus Gemini's prompt box (signed out?)")
+        page.send("Input.insertText", text=prompt)
+        sleep(1)
+        if not page.eval(CLICK_LABEL, "^Send message$"):
+            raise MythError("no 'Send message' button on the Gemini page")
+        for _ in range(max(1, wait // 5)):
+            sleep(5)
+            data = page.eval(GRAB_IMAGE)
+            if data:
+                sleep(4)  # let the full-size image replace the preview
+                data = page.eval(GRAB_IMAGE) or data
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(base64.b64decode(data))
+                return out
+        raise MythError("Gemini drew no image in time (daily image limit, or it declined the prompt)")
+    finally:
+        if own:
+            page.close()
+
+
 def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = WAIT_VIDEO) -> Path:
     """Have the user's Gemini app make one portrait clip for `prompt` and save the MP4 at `out`."""
     own = page is None

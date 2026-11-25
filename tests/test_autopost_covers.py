@@ -166,3 +166,33 @@ class StudioThumbRedoesTheReel(unittest.TestCase):
                  "ig_prepared": {later: {"clip": "a", "container_id": "C1"}, soon: {"clip": "x", "container_id": "C2"}}}
         autopost._studio_step(state, {"gemini_models": ["m"]}, NOW, yt, d, d, lambda m: None, studio=studio, gem=None)
         self.assertEqual(list(state["ig_prepared"]), [soon])  # the Reel 5 h away is redone; others untouched
+
+
+class GeminiAppThumbnails(unittest.TestCase):
+    """User (25 Nov): every thumbnail drawn by the Gemini app, 9:16, realistic, the clip's title as big text."""
+
+    def test_prompt_uses_the_title_and_keeps_it_adult_realistic_and_not_explicit(self):
+        p = autopost.app_thumb_prompt("Can Chad do a backflip in GTA 6? 🔥 #gta6 #viral", "abc")
+        self.assertIn("'CAN CHAD DO A BACKFLIP?'", p)
+        for must in ("9:16", "photorealistic", "adult", "not explicit", "not a cartoon"):
+            self.assertIn(must, p)
+        self.assertNotEqual(autopost.app_thumb_prompt("x", "a1"), autopost.app_thumb_prompt("x", "b2"))  # scenes vary
+
+    def test_app_mode_draws_with_the_gemini_app_and_sets_it(self):
+        import types
+        from PIL import Image
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        calls = []
+
+        def draw(prompt, out):
+            out.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (768, 1376)).save(out)
+            calls.append(("draw", "BIG JUMP" in prompt)); return out
+        app = types.SimpleNamespace(gemini_image=draw)
+        studio = types.SimpleNamespace(gemini_designs=lambda *a: calls.append(("studio",)), close_chrome=lambda: None,
+                                       set_game_title=lambda vid: "set")
+        yt = types.SimpleNamespace(set_thumbnail=lambda home, vid, img: calls.append(("thumb", vid, img.name)))
+        state = {"skipped": {}, "titles": {}, "posts": {"a": {"title": "Big jump in GTA 6", "youtube": {"video_id": "VA", "publish_at": LATER}}}}
+        autopost._studio_step(state, {"gemini_models": ["m"], "covers": "gemini_app"}, NOW, yt, d, d, lambda m: None,
+                              studio=studio, gem=None, app=app)
+        self.assertEqual(calls, [("draw", True), ("thumb", "VA", "a-cover.jpg")])
+        self.assertTrue(state["posts"]["a"]["youtube"]["studio"])
