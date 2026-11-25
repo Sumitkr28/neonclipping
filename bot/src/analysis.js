@@ -65,8 +65,11 @@ const brief = (t) => { const s = String(t || "").replace(/\s*#\S+/g, "").trim();
 
 // One line per published video, grouped per YouTube channel, then Instagram (user: "YouTube <channel>: video 1 - x views,
 // video 2 - y views; then SnipX ...; Instagram: reel 1 - x views ..."). Posts carry yt / ig / fb view counts.
-export function perVideo(posts, now, fb = false, max = 8) {
-  const out = (at) => !at || new Date(at) <= now;  // scheduled, not public yet: left out
+// user: only today's and yesterday's videos (India days), not the whole week
+export const twoDays = (now) => { const d = new Set([istDay(now), istDay(now - DAY)]); return (at) => !!at && d.has(istDay(at)); };
+
+export function perVideo(posts, now, fb = false, max = 8, keep = () => true) {
+  const out = (at) => (!at || new Date(at) <= now) && keep(at);  // scheduled (not public yet) or older: left out
   const newest = (k) => (a, b) => String(b[k] || "").localeCompare(String(a[k] || ""));
   const block = (head, list, k) => [`${head}: ${n(list.reduce((s, p) => s + (p[k] || 0), 0))} views`,
     ...list.slice(0, max).map((p, i) => `${i + 1}. ${brief(p.title || p.clip)} - ${n(p[k])} views`)];
@@ -82,7 +85,8 @@ export function perVideo(posts, now, fb = false, max = 8) {
 export const COMMANDS = {
   async views(env, args, now, deps = defaults) {
     const { snap, posts } = await load(env, now);
-    const week = recent(posts, now, 7 * DAY);
+    const keep = twoDays(now);
+    const week = posts.filter((p) => [p.youtube_at, p.instagram_at, p.facebook_at].some(keep));
     // live numbers on every /views (user: not the day's saved snapshot)
     const yts = week.filter((p) => p.youtube_id);
     if (yts.length) {
@@ -94,7 +98,7 @@ export const COMMANDS = {
     for (const p of week.filter((x) => x.instagram_id).slice(0, IG_LIVE_MAX)) {
       try { const v = await deps.instagram.insightsViews(env, p.instagram_id); if (v != null) p.ig = v; } catch { /* keep the saved number */ }
     }
-    const out = ["👀 Views (live), last 7 days", ...perVideo(week, now, fbOn(snap))];
+    const out = ["👀 Views (live), today and yesterday", ...perVideo(week, now, fbOn(snap), 8, keep)];
     // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");

@@ -254,3 +254,15 @@ test("test_views_are_live_and_split_per_youtube_channel", async () => {
   assert.match(v, /Instagram: 33 views/);
   assert.match(v, /\(live\)/);
 });
+
+test("test_views_list_only_today_and_yesterday", async () => {
+  const e = mkEnv();
+  const ago = (d) => new Date(NOW.getTime() - d * 86400000 - 3600000).toISOString();
+  await put(e, "snapshot", { facebook: { enabled: false }, posts: [
+    { clip: "new", title: "Fresh", youtube_id: "Y1", youtube_at: ago(0), channel: "C" },
+    { clip: "old", title: "Old one", youtube_id: "Y2", youtube_at: ago(3), channel: "C" }] });
+  const v = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({ Y1: 5, Y2: 9 }) } });
+  assert.match(v, /today and yesterday/);
+  assert.match(v, /1\. Fresh - 5 views/);
+  assert.doesNotMatch(v, /Old one/);
+});

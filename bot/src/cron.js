@@ -3,7 +3,7 @@ import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
 import * as fb from "./facebook.js";
 import { problems } from "./commands.js";
-import { perVideo, latestViews } from "./analysis.js";
+import { perVideo, latestViews, twoDays } from "./analysis.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
@@ -224,7 +224,7 @@ async function summary(env, now, notify) {
   const week = posts.filter((p) => { const t = [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0]; return t && now - new Date(t) <= 7 * 24 * HOUR; })
     .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
   const fbOff = snap.facebook && snap.facebook.enabled === false;
-  const videos = perVideo(week, now, !fbOff).join("\n");
+  const videos = perVideo(week, now, !fbOff, 8, twoDays(now)).join("\n");  // today and yesterday only (user)
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
