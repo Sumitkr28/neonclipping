@@ -324,6 +324,46 @@ def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int 
             page.close()
 
 
+LAST_ANSWER = "(() => { const r = [...document.querySelectorAll('model-response')].pop(); return r ? r.innerText : ''; })()"
+
+
+def ask_gemini_app(question: str, page=None, sleep=time.sleep, wait: int = 180) -> str:
+    """The user's Gemini app's text answer to `question` (it can watch YouTube links: user, 25 Nov)."""
+    own = page is None
+    if own:
+        try:
+            autopost_studio.ensure_chrome()
+            page = Tab()
+        except (autopost_studio.StudioError, OSError) as e:
+            raise MythError(f"the Studio Chrome is not reachable: {e}") from None
+    try:
+        page.send("Page.navigate", url="https://gemini.google.com/app")
+        sleep(8)
+        try:
+            page.send("Page.setWebLifecycleState", state="active")
+        except autopost_studio.StudioError:
+            pass  # still loading: it renders anyway
+        if not page.eval(TYPE_BOX):
+            raise MythError("could not focus Gemini's prompt box (signed out?)")
+        page.send("Input.insertText", text=question)
+        sleep(1)
+        if not page.eval(CLICK_LABEL, "^Send message$"):
+            raise MythError("no 'Send message' button on the Gemini page")
+        last = ""
+        for _ in range(max(1, wait // 5)):
+            sleep(5)
+            text = page.eval(LAST_ANSWER) or ""
+            if len(text) > 40 and text == last:  # stopped growing: the answer is complete
+                return text
+            last = text
+        if last:
+            return last
+        raise MythError("the Gemini app gave no answer in time")
+    finally:
+        if own:
+            page.close()
+
+
 def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = WAIT_VIDEO) -> Path:
     """Have the user's Gemini app make one portrait clip for `prompt` and save the MP4 at `out`."""
     own = page is None

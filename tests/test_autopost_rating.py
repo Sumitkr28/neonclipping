@@ -249,3 +249,24 @@ class RoomierCam(unittest.TestCase):
 
     def test_an_incomplete_box_is_left_alone(self):
         self.assertEqual(autopost.roomier_cam({"x": 0}, 16 / 9, 1.76), {"x": 0})
+
+
+class GeminiAppHotSpots(unittest.TestCase):
+    """User (25 Nov): ask Gemini, which already watched the video, for the best parts, instead of reading captions."""
+    LONG = [{"start": i * 5.0, "end": i * 5.0 + 0.4, "text": f"w{i}"} for i in range(int(4 * 3600 / 5))]
+
+    def test_the_app_names_the_spots_and_captions_are_not_read(self):
+        calls = {}
+        app = types.SimpleNamespace(ask_gemini_app=lambda q: "1:43:20-1:44:05 | Cops ambush | They set him up | 8\n"
+                                                             "0:10:00-0:10:44 | Bear attack | Bad idea | 9")
+
+        def watch(home, url, title, duration, count, mn, mx, models, spoken="", windows=None):
+            calls["windows"] = windows
+            return [{"start": "00:10:05", "end": "00:10:45", "title": "Bear", "hook": "h", "score": 9}]
+        g = types.SimpleNamespace(watch_moments=watch, pick_moments=lambda *a, **k: calls.setdefault("words", True))
+        moments, _, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", {**CONFIG, "app_moments": True}, gem=g,
+                                              app=app, sleep=lambda s: None,
+                                              words_of=lambda url: (self.LONG, "en", 4 * 3600.0))
+        self.assertNotIn("words", calls)  # no caption hot-spot requests
+        self.assertEqual(calls["windows"][0], (600 - autopost.SPOT_PAD, 644 + autopost.SPOT_PAD))
+        self.assertEqual(moments[0]["title"], "Bear")

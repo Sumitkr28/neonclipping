@@ -989,6 +989,29 @@ def hot_spots(lines: list, title: str, duration: float, m: dict, models: list[st
     return picks
 
 
+APP_LINE = re.compile(r"(\d{1,2}(?::\d{2}){1,2})\s*[-–]\s*(\d{1,2}(?::\d{2}){1,2})\s*\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)"
+                      r"\s*\|\s*(?:score\s*)?(\d{1,2})")
+
+
+def app_moments(url: str, count: int, m: dict, app=None) -> list[dict]:
+    """The user's idea (25 Nov): ask Gemini, which has already watched the whole video, for its best parts, in
+    seconds and without the API's limits: the user's Gemini app with the YouTube link. Best first; [] if unusable."""
+    vid = re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", url)
+    if not vid:
+        return []
+    app = app or __import__("autopost_myth")
+    q = (f"https://www.youtube.com/watch?v={vid.group(1)}\nWatch this video and list the {count} best moments to clip as "
+         f"{m['min_len']}-{m['max_len']} second YouTube Shorts (action, chaos, funny fails, big reactions), best first. "
+         "One per line exactly like: 1:43:00-1:43:45 | short English title | on-screen hook, max 6 words | score 1-10")
+    try:
+        answer = app.ask_gemini_app(q)
+    except Exception:
+        return []
+    picks = [{"start": a, "end": b, "title": ti.strip()[:45], "hook": ho.strip(), "score": int(sc)}
+             for a, b, ti, ho, sc in APP_LINE.findall(answer)]
+    return sorted(picks, key=lambda x: -x["score"])
+
+
 def _windows(picks: list[dict], duration: float) -> list[tuple[int, int]]:
     """Each hot spot with SPOT_PAD s on both sides, so the watcher can find the best cut inside it."""
     import aiparts
@@ -1069,7 +1092,7 @@ def fetch_parts(url: str, moments: list[dict], words: list[dict], data: Path, he
 
 
 def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of=youtube_words,
-                 gem=autopost_gemini, sleep=time.sleep) -> tuple[list[dict], list[dict] | None] | None:
+                 gem=autopost_gemini, sleep=time.sleep, app=None) -> tuple[list[dict], list[dict] | None] | None:
     """Gemini picks the moments from YouTube's captions: (moments best first, English caption words inside
     them, spoken language code).
     None: no captions, or Gemini is down on an English video -> NeonClipping's own finder.
@@ -1088,7 +1111,8 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
         transcript = "\n".join(f"[{aiparts.hms(t)}] {s}" for t, s in lines)
         raw, picks = [], []
         if long:
-            picks = hot_spots(lines, title, duration, m, models, lang, home, gem, sleep)
+            picks = ((app_moments(url, want + 5, m, app) if config.get("app_moments") else [])
+                     or hot_spots(lines, title, duration, m, models, lang, home, gem, sleep))
             if not picks:
                 raise autopost_gemini.GeminiError("Gemini found no hot spots in the captions")
         if getattr(gem, "watch_moments", None) and (vid := re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", url)):
