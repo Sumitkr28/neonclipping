@@ -43,6 +43,21 @@ class WatchFirst(unittest.TestCase):
         self.assertEqual(calls["words"], [2])
         self.assertEqual(len(moments), 2)
 
+    def test_a_video_without_captions_is_still_watched(self):
+        """26 Nov: a caption-less compilation went to NeonClipping's finder (2 of 3 clips boring, no spares)."""
+        g, calls = self.gem(lambda: [{"start": "00:01:00", "end": "00:01:30", "title": "Gator", "hook": "h", "score": 9}])
+        moments, words, _ = autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG,
+                                                  words_of=lambda url: ([], "", 510.0), gem=g)
+        self.assertEqual(([m["title"] for m in moments], words), (["Gator"], []))
+
+    def test_no_captions_and_gemini_down_uses_the_local_finder_without_asking_about_nothing(self):
+        def down():
+            raise autopost_gemini.GeminiError("busy", transient=True)
+        g, calls = self.gem(down)
+        self.assertIsNone(autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", CONFIG,
+                                                words_of=lambda url: ([], "", 510.0), gem=g))
+        self.assertNotIn("words", calls)  # an empty transcript is never sent to Gemini
+
     def test_a_long_video_is_watched_only_at_its_caption_hot_spots(self):
         g, calls = self.gem(lambda: [{"start": "00:01:40", "end": "00:02:20", "title": "Crash", "hook": "h", "score": 9}])
         long_words = [{"start": i * 5.0, "end": i * 5.0 + 0.4, "text": f"w{i}"} for i in range(int(4 * 3600 / 5))]

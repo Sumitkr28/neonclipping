@@ -1101,9 +1101,9 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
     the add fails too, because captions in the original language are never wanted."""
     import aiparts
     words, lang, duration = words_of(url)
-    if not words:
+    if not words and not duration:  # no captions but a length: Gemini can still watch it (26 Nov)
         return None
-    english = lang.split("-")[0] in ("en", "")
+    english = not words or lang.split("-")[0] in ("en", "")  # no captions: nothing to translate, local finder fallback
     m, models = config["make"], config["gemini_models"]
     want = m["count"] + (SPARE_MOMENTS if config.get("rate_clips") else 0)  # spares replace boring clips
     long = duration > WATCH_ALL_MAX
@@ -1126,7 +1126,8 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
             except autopost_gemini.GeminiError:
                 raw = []
         if not raw:  # it could not: the caption picks (long video), or pick from the words as before
-            raw = picks or gem.pick_moments(home, title, transcript, want, m["min_len"], m["max_len"], models, spoken=lang)
+            raw = picks or (gem.pick_moments(home, title, transcript, want, m["min_len"], m["max_len"], models, spoken=lang)
+                            if transcript else [])
         rank = {aiparts.parse_time(r.get("start")): n for n, r in enumerate(raw)}
         moments, _ = aiparts.parse_answers(json.dumps(raw), duration or None, min_len=12, max_len=m["max_len"] + 5)
         if not moments:
