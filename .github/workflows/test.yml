@@ -9,6 +9,8 @@ on:
 jobs:
   unit:
     name: unit tests (${{ matrix.os }})
+    # upstream only: on the private copies every push burned ~90 paid minutes (macOS counts 10x, Windows 2x)
+    if: github.repository_owner == 'iamajmeena'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -37,6 +39,7 @@ jobs:
 
   install-script:
     name: install.sh (${{ matrix.os }})
+    if: github.repository_owner == 'iamajmeena'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
