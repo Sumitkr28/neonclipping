@@ -5,6 +5,7 @@ yt-dlp[default]
 numpy>=1.26,<3
 Pillow>=10
 faster-whisper>=1.2,<2
+av<16  # faster-whisper 1.2 passes av.open(metadata_errors=...), which PyAV 16+ dropped
 opencv-python-headless
 streamlink
 pytchat
