@@ -115,6 +115,28 @@ test("test_status_text_from_snapshot", async () => {
   assert.match(s, /18:00/); // 12:30Z = 18:00 IST
 });
 
+test("test_now_says_what_the_laptop_is_doing", async () => {
+  const e = env();
+  await e.KV.put("last_sync", JSON.stringify("2026-11-22T09:57:00Z"));
+  await e.KV.put("snapshot", JSON.stringify({ doing: [{ text: "🔴 Watching CarryisLive's live stream: 2 clips so far", since: "2026-11-22T09:00:00Z" }] }));
+  const busy = await dispatch(e, "now", "", NOW);
+  assert.match(busy, /Yes, I'm working right now/);
+  assert.match(busy, /CarryisLive.*started 1 h ago/);
+  await e.KV.put("snapshot", JSON.stringify({ doing: [] }));
+  assert.match(await dispatch(e, "now", "", NOW), /doing nothing right now/);
+  await e.KV.put("last_sync", JSON.stringify("2026-11-22T08:00:00Z"));
+  assert.match(await dispatch(e, "now", "", NOW), /laptop is off or asleep \(last seen 2 h ago\)/);
+});
+
+test("test_plain_message_answers_what_im_doing", async () => {
+  const e = env(); const f = globalThis.fetch = fakeFetch();
+  await e.KV.put("chat_id", "7");
+  await e.KV.put("last_sync", JSON.stringify(new Date().toISOString())); // the webhook uses the real clock
+  await e.KV.put("snapshot", JSON.stringify({ doing: [] }));
+  await tg(e, msg(7, "what are you doing?"));
+  assert.match(f.sent()[0], /doing nothing right now[\s\S]*\/help/);
+});
+
 test("test_pause_holds_and_resume_restores", async () => {
   const e = env();
   await e.KV.put("snapshot", JSON.stringify({ scheduled: [

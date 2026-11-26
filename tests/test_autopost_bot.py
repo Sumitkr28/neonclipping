@@ -180,7 +180,7 @@ class Payload(Base):
                                          "clip": "c1", "title": "T"}])
         s = p["snapshot"]
         self.assertEqual(set(s), {"last_run", "paused", "youtube", "instagram", "gemini", "jobs",
-                                  "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks"})
+                                  "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks", "doing"})
         self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until", "error"})
         self.assertEqual(set(s["instagram"]), {"connected", "error"})
         self.assertEqual(s["youtube"]["backlog_until"], FUTURE)
@@ -655,6 +655,23 @@ class FinalFixes(Base):
                 autopost._cmd_add("https://youtu.be/x", home=self.home)
             ev = autopost.load_state(self.home)["bot_events"][-1]
             self.assertEqual(ev, {"kind": "failed", "text": f"Could not add https://youtu.be/x: {why}"})
+
+    def test_snapshot_says_what_the_laptop_is_doing(self):
+        """User (26 Nov): the bot answers "what are you doing?" from this list."""
+        import os
+        self.state["live"] = {"id": "L1", "channel": "CarryisLive", "started": "2026-11-22T09:00:00Z", "clips_so_far": 2}
+        (self.data / "e1.state.json").write_text(json.dumps({"status": "running", "stage": "Rendering clips", "progress": 0.4}))
+        crashed = self.data / "e2.state.json"
+        crashed.write_text(json.dumps({"status": "running", "stage": "Old"}))
+        os.utime(crashed, (NOW.timestamp() - 7200,) * 2)  # no progress for 2 h: crashed, not editing
+        (self.home / "doing").mkdir(parents=True, exist_ok=True)
+        (self.home / "doing" / "1.json").write_text(json.dumps({"text": "killed", "since": "2026-11-22T06:00:00Z"}))
+        with autopost.doing("✂️ Making clips from https://youtu.be/x", self.home):
+            snap = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])["snapshot"]
+        self.assertEqual([d["text"] for d in snap["doing"]], [
+            "🔴 Watching CarryisLive's live stream and clipping its big moments: 2 clips so far",
+            "✂️ Making clips from https://youtu.be/x", "🎞 Editing: Rendering clips (40%)"])
+        self.assertEqual(list((self.home / "doing").glob("*")), [])  # done, and the 4 h old leftover is cleared
 
     # I4: the snapshot carries only active or recent jobs
     def test_snapshot_lists_only_active_or_recent_jobs(self):

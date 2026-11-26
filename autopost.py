@@ -3,6 +3,7 @@
 Pure core: config, state, candidate selection, slot maths, captions, lock.
 Importing this module has no side effects.
 """
+import contextlib
 import copy
 import dataclasses
 import json
@@ -2096,6 +2097,50 @@ def channel_names(state: dict, home: Path, now: datetime, yt=autopost_youtube) -
     return names
 
 
+@contextlib.contextmanager
+def doing(text: str, home: Path | None = None):
+    """Marks what this process is busy with, for the bot's "what are you doing?" (user, 26 Nov)."""
+    f = (home or HOME) / "doing" / f"{os.getpid()}-{secrets.token_hex(3)}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"text": text, "since": _iso(datetime.now(UTC))}), encoding="utf-8")
+    try:
+        yield
+    finally:
+        f.unlink(missing_ok=True)
+
+
+def now_doing(state: dict, home: Path, data: Path, now: datetime) -> list[dict]:
+    """Everything the laptop works on right now, as {"text", "since"}: live stream, tasks, NeonClipping edits."""
+    out = []
+    live = state.get("live") or {}
+    if live.get("id"):
+        who = f"{live['channel']}'s" if live.get("channel") else "a"
+        out.append({"text": f"🔴 Watching {who} live stream and clipping its big moments: "
+                            f"{live.get('clips_so_far', 0)} clips so far", "since": live.get("started", "")})
+    for f in sorted((home / "doing").glob("*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            if now - _parse(d["since"]) < timedelta(hours=3):  # ponytail: a task killed with the laptop shows up to 3 h
+                out.append(d)
+            else:
+                f.unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError):
+            pass
+    for f in data.glob("*.state.json"):
+        try:
+            if f.stat().st_mtime < now.timestamp() - 3600:
+                continue  # no progress for an hour: crashed, not editing
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if rec.get("status") == "running":
+            title = state["jobs"].get(f.name[:-len(".state.json")], {}).get("title", "")
+            pct = f" ({round(rec['progress'] * 100)}%)" if isinstance(rec.get("progress"), (int, float)) else ""
+            out.append({"text": f"🎞 Editing{' ' + title if title else ''}: {rec.get('stage') or 'working'}{pct}",
+                        "since": ""})
+    return out
+
+
 def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: datetime,
                        events: list[dict]) -> dict:
     scheduled, posts, fb_scheduled, backlog = [], [], [], []
@@ -2151,7 +2196,7 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
                      "enabled": bool(config.get("facebook_enabled", True))},
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
         "disks": disk_usage(),
-        "jobs": _snapshot_jobs(state, config, data, now),
+        "jobs": _snapshot_jobs(state, config, data, now), "doing": now_doing(state, home, data, now),
         "scheduled": scheduled, "fb_scheduled": fb_scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
     plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
             for slot, e in state.get("ig_prepared", {}).items()]
@@ -3181,12 +3226,16 @@ def _repush_secrets() -> None:
 
 def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     if cmd == "myth":
-        print(_cmd_myth())
+        with doing("🎬 Making the next mythology Short in your Gemini app"):
+            print(_cmd_myth())
         return 0
     if cmd in ("live", "livestop"):
         import autopost_live
         config = load_config(HOME)
+        busy = doing("🔴 Starting the live stream: finding the webcam" if cmd == "live"
+                     else "⏹ Finishing the live stream: turning the whole recording into clips")
         try:
+            busy.__enter__()
             if cmd == "live":
                 lid = [None]
                 _mutate_state(HOME, lambda s, c: lid.__setitem__(0, autopost_live.start(args[0], s, c, Neon(c), DATA,
@@ -3198,6 +3247,8 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
                 msg = out[0]
         except Exception as e:
             msg = f"Live failed: {e}"
+        finally:
+            busy.__exit__(None, None, None)
         print(msg)
         try:
             _mutate_state(HOME, lambda s, c: s.setdefault("bot_events", []).append({"kind": "live", "text": msg}))
@@ -3205,7 +3256,8 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
             pass
         return 0
     if cmd == "add":
-        _cmd_add(args[0], campaign)
+        with doing(f"✂️ Finding the best moments and making clips from {args[0]}"):
+            _cmd_add(args[0], campaign)
     elif cmd == "adopt":
         _mutate_state(HOME, lambda s, c: adopt(args[0], s, c))
         print(f"Adopted job {args[0]}.")

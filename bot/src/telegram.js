@@ -57,9 +57,9 @@ export async function handleUpdate(env, update, now) {
     return;
   }
   if (m.chat.id !== paired) return;
-  if (!m2) { await send(env, await dispatch(env, "help", "", now), paired); return; }
+  const name = m2 ? m2[1].toLowerCase() : "now"; // user: any plain message ("what are you doing?") gets what I'm doing
   let reply;
-  try { reply = await dispatch(env, m2[1].toLowerCase(), (m2[2] || "").trim(), now); }
-  catch (e) { reply = `⚠️ /${m2[1]} failed: ${redact(env, e && e.message || e).slice(0, 200)}`; }
-  await send(env, reply, paired);
+  try { reply = await dispatch(env, name, m2 ? (m2[2] || "").trim() : "", now); }
+  catch (e) { reply = `⚠️ /${name} failed: ${redact(env, e && e.message || e).slice(0, 200)}`; }
+  await send(env, m2 ? reply : `${reply}\n\n/help for all commands`, paired);
 }

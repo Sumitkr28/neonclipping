@@ -136,6 +136,7 @@ def step(state: dict, config: dict, neon, data: Path, log, stop: bool = False, b
         st = {"status": "lost", "clips": []}
     n = snapshot(lid, st, data) if st.get("clips") else 0
     if st.get("status") in ("starting", "recording") and not stop:
+        live["clips_so_far"] = n  # the bot's "what are you doing?"
         return f"🔴 Watching: {n} clips so far."
     job = None
     try:

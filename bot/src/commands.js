@@ -4,6 +4,7 @@ import * as facebookMod from "./facebook.js";
 import * as analysisMod from "./analysis.js";
 
 const HELP = `🤖 SnipX bot
+/now - what I'm doing right now (or just send any message)
 /status - laptop, queue and backlog
 /queue - upcoming posts (IST)
 /pause - hold all posting
@@ -50,6 +51,20 @@ async function status(env, now) {
     `📝 Jobs waiting for approval: ${waiting}`,
     ...problems(snap).map((p) => `⚠️ ${p}`),
   ].join("\n");
+}
+
+// user (26 Nov): "what are you doing?" -> live answer from the laptop's last sync (every 5 min while it is on)
+async function doingNow(env, now) {
+  const snap = await getJSON(env, KEYS.snapshot, {});
+  const last = await getJSON(env, KEYS.last_sync, null);
+  if (!last || now - new Date(last) > 20 * 60000) {
+    return `💤 Nothing right now: the laptop is off or asleep (last seen ${last ? ago(last, now) : "never"}). Scheduled posts still go out.`;
+  }
+  const d = snap.doing || [];
+  if (!d.length) return `😴 I'm doing nothing right now. (Laptop checked in ${ago(last, now)}.)`;
+  return ["🟢 Yes, I'm working right now:",
+    ...d.map((x) => `• ${x.text}${x.since ? ` (started ${ago(x.since, now)})` : ""}`),
+    `(Laptop checked in ${ago(last, now)}.)`].join("\n");
 }
 
 async function queue(env, now) {
@@ -159,6 +174,7 @@ export async function dispatch(env, name, args, now, deps = { youtube: youtubeMo
   const words = a.split(/\s+/).filter(Boolean);
   switch (name) {
     case "start": case "help": return HELP;
+    case "now": case "doing": case "what": return doingNow(env, now);
     case "status": return status(env, now);
     case "queue": return queue(env, now);
     case "pause": return pause(env, now, deps.youtube, deps.facebook || facebookMod);
