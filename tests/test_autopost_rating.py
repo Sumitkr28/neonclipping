@@ -99,6 +99,17 @@ class BoringCheck(unittest.TestCase):
         self.assertEqual([c.id for c in eligible], ["C", "B"])  # D (7) stays a reserve: make.count is 2
         self.assertTrue(skipped["A"].startswith("boring: Gemini rated it 3/10"))
 
+    def test_all_waiting_clips_are_judged_at_the_same_time(self):
+        """User (26 Nov): "do work fast": was one clip (~4 min) per 5-minute run."""
+        import threading
+        together = threading.Barrier(4, timeout=5)  # breaks unless all 4 clips are being judged at once
+
+        def judge(home, path, title, models):
+            together.wait()
+            return {"score": 8, "why": "ok"}
+        autopost.rate_clips(self.state, self.config, self.data, Path("."), types.SimpleNamespace(rate_clip=judge))
+        self.assertEqual(sorted(self.state["ratings"]), ["A", "B", "C", "D"])
+
     def test_gemini_down_passes_a_clip_after_the_last_try(self):
         def down(home, path, title, models):
             raise autopost_gemini.GeminiError("busy", transient=True)

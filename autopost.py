@@ -3,6 +3,7 @@
 Pure core: config, state, candidate selection, slot maths, captions, lock.
 Importing this module has no side effects.
 """
+import concurrent.futures
 import contextlib
 import copy
 import dataclasses
@@ -265,7 +266,7 @@ def _rating(ratings: dict, c: Clip) -> dict | None:
 
 
 SPARE_MOMENTS = 3  # next-best moments kept per video, not made: one is made each time a clip fails the boring check
-RATE_BUDGET = 240  # seconds per run for the boring check; the rest wait for the next run
+RATE_AT_ONCE = 6  # clips judged in parallel per run (user, 26 Nov: "do work fast"); was 1 clip per run
 RATE_TRIES = 6  # Gemini is often overloaded: after this many failures a clip passes unrated (never blocked forever)
 
 
@@ -275,31 +276,33 @@ def _group(state: dict, job_id: str) -> str:
 
 
 def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, gemini=autopost_gemini,
-               budget: float = RATE_BUDGET, clock=time.monotonic, neon=None) -> list[str]:
+               neon=None) -> list[str]:
     """The boring check (user, 24 Nov): Gemini watches every finished clip before it can be posted. A clip under
     min_clip_score is replaced by the video's next spare moment (user: delete it and find another best part)."""
     if not config.get("rate_clips"):
         return []
-    ratings, lines, started = state.setdefault("ratings", {}), [], clock()
-    for job_id, job in list(state["jobs"].items()):
-        for c in job_clips(job_id, data, source_key(job)):
-            if (any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
-                    or not (data / f"{c.id}.mp4").exists()):
-                continue
-            if clock() - started >= budget:
-                return lines + ["Boring check: time budget spent, the other clips wait for the next run"]
-            title = (state.get("titles", {}).get(c.id) or {}).get("title") or c.title
-            try:
-                r = ratings[c.id] = gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
-                lines.append(f"Boring check: {c.id} rated {r['score']}/10 ({r['why']})")
-            except Exception as e:  # never let it stop posting
-                if _attempt(state, c.id, "rate") >= RATE_TRIES:
-                    ratings[c.id] = {"score": None, "why": f"not rated: {e}"}
-                lines.append(f"Boring check for {c.id} failed: {e}")
-                continue
-            g = state["jobs"][_group(state, job_id)]
-            if r["score"] < config.get("min_clip_score", 7) and g.get("spares"):
-                g["spares_owed"] = g.get("spares_owed", 0) + 1
+    ratings, lines = state.setdefault("ratings", {}), []
+    todo = [(job_id, c) for job_id, job in list(state["jobs"].items()) for c in job_clips(job_id, data, source_key(job))
+            if not any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
+            and (data / f"{c.id}.mp4").exists()][:RATE_AT_ONCE]
+
+    def judge(c):
+        title = (state.get("titles", {}).get(c.id) or {}).get("title") or c.title
+        return gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:  # all at once, not 1 per run
+        judged = [(job_id, c, pool.submit(judge, c)) for job_id, c in todo]
+    for job_id, c, f in judged:
+        try:
+            r = ratings[c.id] = f.result()
+            lines.append(f"Boring check: {c.id} rated {r['score']}/10 ({r['why']})")
+        except Exception as e:  # never let it stop posting
+            if _attempt(state, c.id, "rate") >= RATE_TRIES:
+                ratings[c.id] = {"score": None, "why": f"not rated: {e}"}
+            lines.append(f"Boring check for {c.id} failed: {e}")
+            continue
+        g = state["jobs"][_group(state, job_id)]
+        if r["score"] < config.get("min_clip_score", 7) and g.get("spares"):
+            g["spares_owed"] = g.get("spares_owed", 0) + 1
     for gid, g in list(state["jobs"].items()):  # make the owed spares (a failed make is retried next run)
         while g.get("spares_owed") and g.get("spares"):
             try:
