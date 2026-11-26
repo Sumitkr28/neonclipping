@@ -1264,6 +1264,11 @@ def adopt(job: str, state: dict, config: dict, info=source_info, data: Path = DA
 
 
 def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
+    if job not in state["jobs"]:  # the bot shows 8-character ids: a unique prefix of 4+ characters is enough
+        hits = [j for j in state["jobs"] if len(job) >= 4 and j.startswith(job)]
+        if len(hits) != 1:
+            raise KeyError(job)
+        job = hits[0]
     first = not any(j.get("approved") for j in state["jobs"].values())
     state["jobs"][job]["approved"] = True
     for j in state["jobs"].values():  # its spare clips (made after a boring one) go with it

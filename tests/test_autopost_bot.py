@@ -106,6 +106,14 @@ class Apply(Base):
         self.assertEqual(self.state["bot_acks"]["commands"], ["a", "b"])
         self.assertEqual(len(self.events), 2)
 
+    def test_approve_takes_the_short_job_id(self):
+        """26 Nov: the bot shows 8-character ids; /approve 5a3a0d1d answered "Unknown job"."""
+        self.state["jobs"].update({"5a3a0d1d32": {"approved": False}, "5b000000": {"approved": False}})
+        self.apply({"commands": [{"id": "a", "cmd": "approve", "args": ["5a3a0d1d"]},
+                                 {"id": "b", "cmd": "approve", "args": ["5"]}]})  # ambiguous: nothing approved
+        self.assertEqual({k: j["approved"] for k, j in self.state["jobs"].items()},
+                         {"5a3a0d1d32": True, "5b000000": False})
+
     def test_command_already_applied_is_not_repeated(self):
         self.state["posts"]["c1"] = post(youtube={"video_id": "v1", "publish_at": FUTURE, "uploaded_at": "x"})
         self.state["bot_acks"] = {"commands": ["cmd1"], "ig_results": []}
