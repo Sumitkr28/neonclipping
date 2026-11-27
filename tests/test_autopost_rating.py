@@ -77,7 +77,8 @@ class BoringCheck(unittest.TestCase):
             {"file": f, **clip, "title": f"Big jump number {f}", "start": n * 100, "end": n * 100 + 30} for n, f in enumerate("ABCD")]}))
         for f in "ABCD":
             (self.data / f"{f}.mp4").write_bytes(b"x")
-        self.state = {"jobs": {"J": {"approved": True, "url": "u"}}, "skipped": {}, "posts": {}, "titles": {}}
+        self.state = {"jobs": {"J": {"approved": True, "url": "u"}}, "skipped": {}, "posts": {},
+                      "titles": {f: {"title": f"Big jump {f} in GTA 6"} for f in "ABCD"}}
         self.config = {"min_score": 0, "topic": "", "rate_clips": True, "min_clip_score": 7, "make": {"count": 2},
                        "gemini_models": ["m"]}
 
@@ -98,6 +99,24 @@ class BoringCheck(unittest.TestCase):
         eligible, skipped = autopost.candidates(self.state, self.config, self.data)
         self.assertEqual([c.id for c in eligible], ["C", "B"])  # D (7) stays a reserve: make.count is 2
         self.assertTrue(skipped["A"].startswith("boring: Gemini rated it 3/10"))
+
+    def test_a_title_the_short_does_not_show_fails_the_check(self):
+        """User (27 Nov): "alligator" in the title, but the alligator only came at the very end."""
+        seen = []
+
+        def judge(home, path, title, models):
+            seen.append(title)
+            return {"score": 8, "why": "alligator attack", "title_shown": path.stem != "A"}
+        autopost.rate_clips(self.state, self.config, self.data, Path("."), types.SimpleNamespace(rate_clip=judge))
+        self.assertIn("Big jump A in GTA 6", seen)  # judged with the title viewers will see
+        self.assertEqual(self.state["ratings"]["A"]["score"], 4)
+        _, skipped = autopost.candidates(self.state, self.config, self.data)
+        self.assertIn("title", skipped["A"])
+
+    def test_a_clip_waits_for_its_title_before_the_check(self):
+        del self.state["titles"]["B"]
+        self.rate({f: {"score": 8, "why": "ok", "title_shown": True} for f in "ABCD"})
+        self.assertEqual(sorted(self.state["ratings"]), ["A", "C", "D"])
 
     def test_all_waiting_clips_are_judged_at_the_same_time(self):
         """User (26 Nov): "do work fast": was one clip (~4 min) per 5-minute run."""
@@ -131,7 +150,8 @@ class Spares(unittest.TestCase):
                 {"file": "A", "title": "Big jump A", "hook": "h", "axes": {"ai": 1}, "viral": 50, "start": 0, "end": 40}]}))
             (data / "A.mp4").write_bytes(b"x")
             state = {"jobs": {"J": {"approved": False, "url": "u", "title": "V", "spares": [{"start": 90, "end": 130}],
-                                    "make_body": {"id": "S", "layout": "fill"}}}, "skipped": {}, "posts": {}, "titles": {}}
+                                    "make_body": {"id": "S", "layout": "fill"}}}, "skipped": {}, "posts": {},
+                     "titles": {"A": {"title": "Big jump A in GTA 6"}}}
             config = {"rate_clips": True, "min_clip_score": 7, "gemini_models": ["m"], "make": {"count": 1}}
             made = []
             neon = types.SimpleNamespace(ensure_running=lambda: None, make=lambda body: made.append(body) or "K")

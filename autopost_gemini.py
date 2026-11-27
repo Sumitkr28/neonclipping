@@ -198,7 +198,8 @@ _INT = {"type": "INTEGER"}
 WATCH_SCHEMA = {"type": "OBJECT", "required": ["moments"], "properties": {"moments": {"type": "ARRAY", "items": {
     "type": "OBJECT", "required": ["start", "end", "title", "hook", "score"],
     "properties": {"start": _STR, "end": _STR, "title": _STR, "hook": _STR, "score": _INT}}}}}
-RATE_SCHEMA = {"type": "OBJECT", "required": ["score", "why"], "properties": {"score": _INT, "why": _STR}}
+RATE_SCHEMA = {"type": "OBJECT", "required": ["score", "why", "title_shown"],
+               "properties": {"score": _INT, "why": _STR, "title_shown": {"type": "BOOLEAN"}}}
 JUDGE = ("Judge only what is in the video: action on screen (crash, chase, fail, explosion, stunt, glitch, surprise), "
          "a real payoff, the energy of the streamer's reaction, and whether the first 2 seconds hook. "
          "Walking, driving around, menus, loading or talking while nothing happens on screen is boring.")
@@ -259,11 +260,13 @@ def rate_clip(home: Path, clip: Path, title: str, models: list[str], http=None) 
         data = base64.b64encode(small.read_bytes()).decode()
     prompt = (f'You are a harsh judge of gaming YouTube Shorts. Watch this whole Short, titled "{title}". Would a gamer '
               f"scrolling Shorts stop and watch it to the end? {JUDGE} score: 1-10 (7+ = worth posting, 5 = ordinary "
-              "gameplay, 3 = boring). why: one short English sentence. "
-              'Reply with JSON only: {"score": 7, "why": "..."}')
+              "gameplay, 3 = boring). why: one short English sentence. title_shown: true only if what the title "
+              "promises (its main subject or event) is clearly on screen for a good part of the Short, not only in "
+              "the last few seconds or not at all. "
+              'Reply with JSON only: {"score": 7, "why": "...", "title_shown": true}')
     r = _run(home, prompt, models, http, schema=RATE_SCHEMA, timeout=180,
              media=[{"inline_data": {"mime_type": "video/mp4", "data": data}}], parse=dict)[0]
-    return {"score": int(r["score"]), "why": str(r.get("why") or "")[:160]}
+    return {"score": int(r["score"]), "why": str(r.get("why") or "")[:160], "title_shown": r.get("title_shown") is not False}
 
 
 def translate(home: Path, lines: list[tuple[str, str]], models: list[str], http=None,

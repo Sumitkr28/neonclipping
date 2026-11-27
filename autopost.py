@@ -282,13 +282,16 @@ def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, 
     if not config.get("rate_clips"):
         return []
     ratings, lines = state.setdefault("ratings", {}), []
+    titled = {cid: t["title"] for cid, t in (state.get("titles") or {}).items() if (t or {}).get("title")}
     todo = [(job_id, c) for job_id, job in list(state["jobs"].items()) for c in job_clips(job_id, data, source_key(job))
             if not any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
-            and (data / f"{c.id}.mp4").exists()][:RATE_AT_ONCE]
+            and (data / f"{c.id}.mp4").exists() and c.id in titled][:RATE_AT_ONCE]  # judged with its real title
 
     def judge(c):
-        title = (state.get("titles", {}).get(c.id) or {}).get("title") or c.title
-        return gemini.rate_clip(home, data / f"{c.id}.mp4", title, config["gemini_models"])
+        r = gemini.rate_clip(home, data / f"{c.id}.mp4", titled[c.id], config["gemini_models"])
+        if r.get("title_shown") is False:  # user (27 Nov): "alligator" title, the alligator only at the very end
+            r = {**r, "score": min(r["score"], 4), "why": f"the title promises something the Short barely shows ({r['why']})"}
+        return r
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:  # all at once, not 1 per run
         judged = [(job_id, c, pool.submit(judge, c)) for job_id, c in todo]
     for job_id, c, f in judged:
