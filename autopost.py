@@ -2740,6 +2740,11 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             except Exception as e:
                 log(f"Instagram token refresh failed: {e!r}")
         state["last_run"] = _iso(now)
+        if data == DATA:  # the real install only (tests use their own folders)
+            try:  # laptop restarts (26 and 27 Nov) left NeonClipping down: edits and live streams stopped
+                Neon(config, data).ensure_running()
+            except Exception as e:
+                log(f"NeonClipping could not be started: {e!r}")
         try:
             lines.extend(refresh_hashtag_pool(state, config, home, now, youtube))
         except Exception as e:
