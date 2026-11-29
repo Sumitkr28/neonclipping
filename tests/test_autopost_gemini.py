@@ -173,7 +173,7 @@ class EnsureTitlesTests(GeminiBase):
     def test_failure_sets_retry_and_is_respected(self):
         http = FakeHttp(http_error(503, "UNAVAILABLE"))
         lines = self.ensure(http)
-        self.assertEqual(self.state["titles_retry_at"]["j"], autopost._iso(NOW + timedelta(minutes=60)))
+        self.assertEqual(self.state["titles_retry_at"]["j"], autopost._iso(NOW + autopost.TITLES_RETRY))
         self.assertTrue(any("Gemini" in line for line in lines))
         n = len(http.reqs)
         self.ensure(http)

@@ -57,7 +57,8 @@ class MythStep(unittest.TestCase):
         self.assertEqual((up["language"], up["synthetic"], up["category"]), ("hi", True, "24"))
         self.assertEqual(autopost._iso(up["pub"]), "2026-11-24T13:30:00Z")  # 19:00 IST
         self.assertEqual(up["tags"], ["shiva", "mahadev"])
-        self.assertTrue(up["desc"].endswith("#shiva #mahadev"))
+        self.assertIn("कथा\n#shiva #mahadev\n", up["desc"])  # story hashtags, then the user's fixed block (29 Nov)
+        self.assertTrue(up["desc"].endswith("#jaishreeram #ramayan"))
         self.assertFalse(video.exists())  # uploaded: the file is removed from D:
         self.assertIn("Mythology Short scheduled", msg)
         st = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
@@ -166,3 +167,14 @@ class OneDayAhead(MythStep):
         cfg = ON
         late = datetime(2026, 11, 24, 13, 10, tzinfo=timezone.utc)  # 18:40 IST, 20 min before 19:00
         self.assertEqual(str(autopost.myth_target({}, cfg, late)), "2026-11-25")
+
+
+class MythDescription(unittest.TestCase):
+    """User (29 Nov): every mythology Short uses this description layout and these hashtags."""
+
+    def test_layout(self):
+        d = autopost.myth_description("अर्जुन और गंगा", "Arjuna and Ganga story\nMahabharata war", ["arjuna", "ganga"])
+        self.assertTrue(d.startswith("🔱 Welcome to your destination for Hindu Mythology Shorts.\n\nअर्जुन और गंगा Hindu Mythology\n"
+                                     "Arjuna and Ganga story\nMahabharata war\n#arjuna #ganga\n\n🔱 Hindu Mythology\n🕉️ Sanatan Dharma"))
+        self.assertIn("Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏", d)
+        self.assertTrue(d.endswith("#sanatandharma #sanatan #jaishreeram #ramayan"))

@@ -267,7 +267,7 @@ def _rating(ratings: dict, c: Clip) -> dict | None:
 
 SPARE_MOMENTS = 3  # next-best moments kept per video, not made: one is made each time a clip fails the boring check
 RATE_AT_ONCE = 6  # clips judged in parallel per run (user, 26 Nov: "do work fast"); was 1 clip per run
-RATE_TRIES = 6  # Gemini is often overloaded: after this many failures a clip passes unrated (never blocked forever)
+RATE_TRIES = 30  # Gemini is often overloaded: after this many failures (~30 min of 1-min runs) a clip passes unrated
 
 
 def _group(state: dict, job_id: str) -> str:
@@ -1285,7 +1285,7 @@ def approve(job: str, state: dict, config: dict, home: Path = HOME) -> None:
         _write_json_atomic(home / "config.json", config)
 
 
-TITLE_MAX, HOOK_MAX, TITLES_RETRY = 70, 90, timedelta(minutes=60)
+TITLE_MAX, HOOK_MAX, TITLES_RETRY = 70, 90, timedelta(minutes=1)  # user (29 Nov): retry after 1 min
 TOPIC_TITLE_MAX, DESC_MAX = 45, 150
 TITLES_BUDGET = 150  # seconds: after this, no new Gemini request is started this run
 
@@ -2337,6 +2337,18 @@ def _limit_reset(error: str, now: datetime) -> datetime | None:
     return t + timedelta(minutes=5)
 
 
+MYTH_FOOTER = ("🔱 Hindu Mythology\n🕉️ Sanatan Dharma\n📖 Ramayana & Mahabharata\n✨ Divine Stories & Facts\n🎬 AI Cinematic Shorts\n\n"
+               "Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏\n\n"
+               "#shortvideo #hindu #ytshorts #youtubeshorts #mythology #krishna #new #viral #viralnow #trending #aishorts "
+               "#krishnastatus #shiv #sanatandharma #sanatan #jaishreeram #ramayan")
+
+
+def myth_description(title: str, story: str, tags: list[str]) -> str:
+    """The user's description layout for every mythology Short (29 Nov)."""
+    head = "\n".join(x for x in (f"{title} Hindu Mythology", story.strip(), " ".join("#" + t for t in tags)) if x)
+    return f"🔱 Welcome to your destination for Hindu Mythology Shorts.\n\n{head}\n\n{MYTH_FOOTER}"
+
+
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
     """Make the next missing mythology Short (one day ahead) and schedule it on the mythology channel."""
     config, now, began = load_config(home), now or datetime.now(UTC), time.monotonic()
@@ -2359,7 +2371,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         if not m.get("enabled"):  # sample: stays private until the user approves it
             pub = None
         tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
-        desc = out.get("description", "") + ("\n\n" + " ".join("#" + t for t in tags) if tags else "")
+        desc = myth_description(out["title"], out.get("description", ""), tags)
         vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, tags,
                         category="24", language="hi", synthetic=True)
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
@@ -3190,8 +3202,8 @@ TASK_SETTINGS_PS = (
 
 def install_task_commands(root: Path = ROOT) -> list[list[str]]:
     py, script = root / ".venv" / "Scripts" / "pythonw.exe", root / "autopost.py"
-    # every 5 minutes: Telegram commands such as /live must start soon (a run with nothing to do is quick)
-    return [["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "5",
+    # every minute (user, 29 Nov: retries after 1 min, not 5); an overlapping run just exits ("another run is active")
+    return [["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1",
              "/TN", TASK_NAME, "/TR", f'"{py}" "{script}" run'],
             # a laptop must keep posting on battery and catch up after sleep
             ["powershell", "-NoProfile", "-Command", TASK_SETTINGS_PS]]
