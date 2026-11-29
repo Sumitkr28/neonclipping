@@ -87,10 +87,23 @@ class WriteTitlesTests(GeminiBase):
     def test_falls_back_to_second_model(self):
         garbage = json.dumps({"candidates": [{"content": {"parts": [{"text": "nope"}]}}]}).encode()
         for first in (http_error(503, "UNAVAILABLE"), err(503, "UNAVAILABLE"), b"not json", garbage):
+            (self.home / "gemini_busy.json").unlink(missing_ok=True)
             http = FakeHttp(first, reply([{"id": "a", "title": "T", "hook": "H"}]))
             _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, http)
             self.assertEqual(model, "gemini-3.8-flash")
             self.assertEqual(len(http.reqs), 2)
+
+    def test_an_overloaded_model_is_skipped_for_a_while(self):
+        """29 Nov: the big models answered 503/timeouts for hours; every request waited on them first."""
+        ok = lambda: reply([{"id": "a", "title": "T", "hook": "H"}])
+        G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(http_error(503, "UNAVAILABLE"), ok()))
+        http = FakeHttp(ok())
+        _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, http)
+        self.assertEqual((model, len(http.reqs)), ("gemini-3.8-flash", 1))  # straight to the one that works
+        busy = {m: 9e12 for m in G.MODELS_DEFAULT}  # every model overloaded: all are tried anyway
+        (self.home / "gemini_busy.json").write_text(json.dumps(busy))
+        _, model = G.write_titles(self.home, "V", [("a", "t")], G.MODELS_DEFAULT, FakeHttp(ok()))
+        self.assertEqual(model, G.MODELS_DEFAULT[0])
 
     def test_bare_list_reply_parses_and_junk_falls_through(self):
         items = [{"id": "a", "title": "T", "hook": "H"}]

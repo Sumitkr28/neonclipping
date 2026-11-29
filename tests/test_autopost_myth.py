@@ -69,6 +69,7 @@ class StoryTest(Temp):
             with self.subTest(answer=answer["title"][:20]):
                 with self.assertRaises(G.GeminiError):
                     M.write_story(self.home, ["m1"], [], http=Http(reply(answer)))
+        (self.home / "gemini_busy.json").unlink(missing_ok=True)  # m1 failed on purpose above: not overloaded
         http = Http(reply(bad[0]), reply(story_answer()))
         self.assertEqual(len(M.write_story(self.home, ["m1", "m2"], [], http=http)["scenes"]), 3)
 

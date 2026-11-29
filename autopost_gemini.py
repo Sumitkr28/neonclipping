@@ -1,5 +1,6 @@
 """Gemini wrapper for autopost: one request writes the titles and hooks for a whole job (stdlib only)."""
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -136,13 +137,25 @@ def _titles(clips) -> dict:
     return out
 
 
+BUSY_FOR = 600  # seconds a model that failed with every key is skipped (29 Nov: 503s and timeouts for hours)
+
+
+def _busy(home: Path) -> dict:
+    try:
+        return json.loads((home / "gemini_busy.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def _run(home: Path, prompt: str, models: list[str], http=None, **ask) -> tuple:
-    """(parsed answer, model): each model in turn, with each key, until one answers."""
+    """(parsed answer, model): each model in turn, with each key, until one answers. A model that just failed
+    with every key is skipped for BUSY_FOR by every autopost process (gemini_busy.json), unless all of them did."""
     keys = load_keys(home)
     if not keys:
         raise GeminiError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
+    busy = _busy(home)
     last = "no models configured"
-    for model in models:
+    for model in [m for m in models if busy.get(m, 0) <= time.time()] or models:
         for key in keys:  # a key out of its daily limit (429): the next key's limit is separate
             try:
                 return _ask(http, key, model, prompt, **ask), model
@@ -150,6 +163,11 @@ def _run(home: Path, prompt: str, models: list[str], http=None, **ask) -> tuple:
                 if not e.transient:
                     raise
                 last = str(e)
+        busy[model] = time.time() + BUSY_FOR
+        try:
+            (home / "gemini_busy.json").write_text(json.dumps(busy), encoding="utf-8")
+        except OSError:
+            pass
     raise GeminiError(f"All Gemini models failed ({last})", transient=True)
 
 

@@ -36,7 +36,8 @@ export async function send(env, text, chat = null) {
     try {
       const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendMessage`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: chat, text: part }),
+        // no big preview card of the first link (user, 29 Nov: it looked like the wrong video was being made)
+        body: JSON.stringify({ chat_id: chat, text: part, link_preview_options: { is_disabled: true } }),
       });
       if (!r.ok) console.log("telegram send failed", r.status);
     } catch { console.log("telegram send error"); }
