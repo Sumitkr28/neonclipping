@@ -400,9 +400,9 @@ def _plain(s: str) -> str:
 
 
 def youtube_title(c: Clip, topic: str = "") -> str:
-    """'<title> #gta6 #viral' (user's choice), within YouTube's 100 chars."""
+    """'<title> #gta6 #viral #1' (user's choice), within YouTube's 100 chars."""
     t = clean_tag(topic.replace(" ", ""))
-    tag = (f" #{t}" if t else "") + " #viral"  # user's choice: "#gta6 #viral", not "#Shorts"
+    tag = (f" #{t}" if t else "") + " #viral #1"  # user's choice: "#gta6 #viral" (not "#Shorts"), plus #1 (29 Nov)
     return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
 
 
