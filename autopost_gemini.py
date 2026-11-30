@@ -216,8 +216,9 @@ _INT = {"type": "INTEGER"}
 WATCH_SCHEMA = {"type": "OBJECT", "required": ["moments"], "properties": {"moments": {"type": "ARRAY", "items": {
     "type": "OBJECT", "required": ["start", "end", "title", "hook", "score"],
     "properties": {"start": _STR, "end": _STR, "title": _STR, "hook": _STR, "score": _INT}}}}}
-RATE_SCHEMA = {"type": "OBJECT", "required": ["score", "why", "title_shown"],
-               "properties": {"score": _INT, "why": _STR, "title_shown": {"type": "BOOLEAN"}}}
+RATE_SCHEMA = {"type": "OBJECT", "required": ["score", "why", "title_shown", "best_start", "best_end"],
+               "properties": {"score": _INT, "why": _STR, "title_shown": {"type": "BOOLEAN"},
+                              "best_start": _INT, "best_end": _INT}}
 JUDGE = ("Judge only what is in the video: action on screen (crash, chase, fail, explosion, stunt, glitch, surprise), "
          "a real payoff, the energy of the streamer's reaction, and whether the first 2 seconds hook. "
          "Walking, driving around, menus, loading or talking while nothing happens on screen is boring.")
@@ -280,11 +281,18 @@ def rate_clip(home: Path, clip: Path, title: str, models: list[str], http=None) 
               f"scrolling Shorts stop and watch it to the end? {JUDGE} score: 1-10 (7+ = worth posting, 5 = ordinary "
               "gameplay, 3 = boring). why: one short English sentence. title_shown: true only if what the title "
               "promises (its main subject or event) is clearly on screen for a good part of the Short, not only in "
-              "the last few seconds or not at all. "
-              'Reply with JSON only: {"score": 7, "why": "...", "title_shown": true}')
+              "the last few seconds or not at all. best_start, best_end: whole seconds in this Short marking its best "
+              "20-25 second part for YouTube Shorts: it starts right on the action (no slow setup or talking first), "
+              "includes the payoff and what the title promises, and ends right after the payoff. "
+              'Reply with JSON only: {"score": 7, "why": "...", "title_shown": true, "best_start": 4, "best_end": 27}')
     r = _run(home, prompt, models, http, schema=RATE_SCHEMA, timeout=180,
              media=[{"inline_data": {"mime_type": "video/mp4", "data": data}}], parse=dict)[0]
-    return {"score": int(r["score"]), "why": str(r.get("why") or "")[:160], "title_shown": r.get("title_shown") is not False}
+    out = {"score": int(r["score"]), "why": str(r.get("why") or "")[:160], "title_shown": r.get("title_shown") is not False}
+    try:  # the YouTube cut (user, 30 Nov); a bad window just means YouTube gets the full clip
+        out.update(best_start=int(r["best_start"]), best_end=int(r["best_end"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return out
 
 
 def translate(home: Path, lines: list[tuple[str, str]], models: list[str], http=None,

@@ -399,6 +399,34 @@ def _plain(s: str) -> str:
     return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
 
 
+YT_CUT = (15, 30)  # seconds a YouTube cut may last (Gemini aims for 20-25)
+
+
+def media_seconds(path: Path) -> float:
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True, timeout=60)
+    return float(r.stdout.strip() or 0)
+
+
+def youtube_cut(path: Path, rating: dict | None) -> Path:
+    """YouTube's copy of a clip: Gemini's best 20-25 s part (user, 30 Nov: Studio said shorter Shorts that start on
+    the action are shown more); Instagram keeps the full clip. The full clip when there is no usable window."""
+    a, b = (rating or {}).get("best_start"), (rating or {}).get("best_end")
+    if not (isinstance(a, (int, float)) and isinstance(b, (int, float)) and a >= 0 and YT_CUT[0] <= b - a <= YT_CUT[1]):
+        return path
+    out = path.with_name(f"{path.stem}-yt.mp4")
+    if out.exists():
+        return out
+    try:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", str(a), "-i", str(path), "-t", str(b - a), "-c:v", "libx264",
+                        "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                        "-movflags", "+faststart", str(out)], check=True, capture_output=True, timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        out.unlink(missing_ok=True)
+        return path
+    return out
+
+
 def youtube_title(c: Clip, topic: str = "") -> str:
     """'<title> #gta6 #gamingclips', within YouTube's 100 chars."""
     t = clean_tag(topic.replace(" ", ""))
@@ -1553,9 +1581,12 @@ def _run_youtube(state, config, clips, now, yt, home, data, log, events=None) ->
             state["skipped"][c.id] = "file missing"
             continue
         channel, camp = _credit(state["jobs"][c.job]), state["jobs"][c.job].get("campaign", "")
+        cut = youtube_cut(path, state.get("ratings", {}).get(c.id))  # YouTube: the best 20-25 s; Instagram: all of it
         try:
-            vid = yt.upload(home, path, youtube_title(c, config["topic"]), youtube_description(c, channel, config, camp),
+            vid = yt.upload(home, cut, youtube_title(c, config["topic"]), youtube_description(c, channel, config, camp),
                             slot, hashtags(c, channel, config, False, camp), svc=svc)
+            if cut != path:
+                cut.unlink(missing_ok=True)  # YouTube has it now
         except yt.QuotaExceeded:
             log("YouTube quota exceeded: will retry on a later run")
             return False

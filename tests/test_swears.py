@@ -21,3 +21,21 @@ class Swears(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YouTubeCut(unittest.TestCase):
+    """User (30 Nov): YouTube gets the best 20-25 s part (Studio's advice); Instagram keeps the full clip."""
+
+    def test_cut_uses_geminis_window_and_falls_back_to_the_full_clip(self):
+        import subprocess, tempfile
+        from pathlib import Path
+        import autopost
+        d = Path(tempfile.mkdtemp())
+        clip = d / "c1.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=180x320:rate=15", "-f", "lavfi",
+                        "-i", "sine", "-t", "42", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(clip)], check=True)
+        out = autopost.youtube_cut(clip, {"score": 8, "best_start": 6, "best_end": 28})
+        self.assertEqual(out.name, "c1-yt.mp4")
+        self.assertAlmostEqual(autopost.media_seconds(out), 22, delta=0.6)
+        self.assertEqual(autopost.youtube_cut(clip, {"score": 8}), clip)  # no window: the whole clip
+        self.assertEqual(autopost.youtube_cut(clip, {"score": 8, "best_start": 0, "best_end": 9}), clip)  # too short
