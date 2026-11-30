@@ -2407,7 +2407,11 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
     try:
         myth = myth or __import__("autopost_myth")
         try:
-            out = myth.make_daily_short(home, data, config["gemini_models"])
+            try:  # every title already on the channel: never the same story twice (user, 30 Nov)
+                past = yt.channel_titles(home / "mythology") if hasattr(yt, "channel_titles") else []
+            except Exception:
+                past = []
+            out = myth.make_daily_short(home, data, config["gemini_models"], past_titles=past)
         finally:
             try:  # user's choice: no browser left open after the task
                 __import__("autopost_studio").close_chrome()

@@ -47,7 +47,7 @@ class MythStep(unittest.TestCase):
         video = self.home / "final.mp4"
         video.write_bytes(b"x")
         up = {}
-        myth = types.SimpleNamespace(make_daily_short=lambda home, data, models: {
+        myth = types.SimpleNamespace(make_daily_short=lambda home, data, models, **kw: {
             "video": video, "title": "जब शिव ने... Lord Shiva", "description": "कथा", "tags": ["#shiva", "mahadev"]})
         yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(
             home=home, pub=pub, tags=tags, desc=desc, **kw) or "VID1")
@@ -137,7 +137,7 @@ class MythLimitAndSample(MythStep):
         video = self.home / "final.mp4"
         video.write_bytes(b"x")
         up = {}
-        myth = types.SimpleNamespace(make_daily_short=lambda h, d, m: {"video": video, "title": "t", "description": "", "tags": []})
+        myth = types.SimpleNamespace(make_daily_short=lambda h, d, m, **kw: {"video": video, "title": "t", "description": "", "tags": []})
         yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(pub=pub) or "V")
         msg = autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt, now=datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc))
         self.assertIsNone(up["pub"])

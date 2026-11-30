@@ -145,6 +145,20 @@ def is_locked(status: dict) -> bool:
     return "publishAt" not in status or status.get("uploadStatus") in ("rejected", "failed")
 
 
+def channel_titles(home: Path, svc=None, limit: int = 500) -> list[str]:
+    """Every video title on this login's channel, newest first (1 quota unit per 50)."""
+    svc = svc or service(home)
+    up = svc.channels().list(part="contentDetails", mine=True).execute()["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    titles, tok = [], None
+    while len(titles) < limit:
+        r = svc.playlistItems().list(part="snippet", playlistId=up, maxResults=50, pageToken=tok).execute()
+        titles += [i["snippet"]["title"] for i in r.get("items", [])]
+        tok = r.get("nextPageToken")
+        if not tok:
+            break
+    return titles[:limit]
+
+
 def top_shorts(home: Path, query: str, after_iso: str, svc=None) -> list[dict]:
     """The most-viewed US Shorts for `query` since `after_iso`: search.list (100 units) + videos.list (1)."""
     svc = svc or service(home)

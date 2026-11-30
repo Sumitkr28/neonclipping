@@ -270,3 +270,25 @@ class QuestionFirst(unittest.TestCase):
         no_q = story_answer(); no_q["scenes"][0]["narration"] = HINDI
         with self.assertRaises(ValueError):
             M.parse_story(no_q)
+
+
+class NewStories(unittest.TestCase):
+    """User (30 Nov): new stories, not the same always (Arjuna was in 4 of 6; a title came back)."""
+
+    def test_the_hero_rotates_away_from_recent_ones(self):
+        past = ["जब अर्जुन ने गंगा को चुनौती दी! Arjuna", "Arjuna and Ashwatthama", "अर्जुन और वरुण देव",
+                "गणेश जी की तीन पत्नियां? Lord Ganesha"]
+        hero = M.next_hero(past)
+        self.assertNotIn(hero, ("Arjuna", "Ganesha"))
+
+    def test_a_title_already_on_the_channel_is_caught(self):
+        past = ["जब कार्तिकेय ने ब्रह्मा जी को बना दिया था बंदी! 😱 Lord Kartikeya #kartikeya"]
+        self.assertTrue(M.too_close("जब कार्तिकेय ने ब्रह्मा जी को बना दिया बंदी! 😱 Kartikeya", past))
+        self.assertFalse(M.too_close("हनुमान जी ने सूर्य को क्यों निगला? 😱 Hanuman", past))
+
+
+class NewStoriesWrite(Temp):
+    def test_a_story_repeating_an_old_title_is_refused(self):
+        with self.assertRaises(G.GeminiError):
+            M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())),
+                          past_titles=["गणेश जी ने कैसे जीत लिया ब्रह्मांड? Lord Ganesha"])

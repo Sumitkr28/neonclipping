@@ -61,9 +61,44 @@ class MythError(Exception):
 
 # ---------- 1. story ----------
 
-def _story_prompt(recent: list[str]) -> str:
+# user (30 Nov): "new stories, not the same always" (Arjuna was in 4 of 6): the main character rotates
+HEROES = {"Shiva": ("shiva", "shiv", "mahadev", "शिव", "महादेव"), "Krishna": ("krishna", "कृष्ण"),
+          "Hanuman": ("hanuman", "हनुमान"), "Ganesha": ("ganesh", "गणेश"), "Vishnu": ("vishnu", "विष्णु"),
+          "Rama": ("lord rama", "shri ram", " rama ", "श्री राम", "प्रभु राम"), "Durga": ("durga", "दुर्गा"),
+          "Parvati": ("parvati", "पार्वती"), "Kartikeya": ("kartikeya", "कार्तिकेय"), "Narada": ("narad", "नारद"),
+          "Lakshmi": ("lakshmi", "लक्ष्मी"), "Brahma": ("brahma", "ब्रह्मा"), "Surya": ("surya", "सूर्य"),
+          "Shani": ("shani", "शनि"), "Sita": ("sita", "सीता"), "Karna": ("karna", "कर्ण"), "Bhishma": ("bhishma", "भीष्म"),
+          "Arjuna": ("arjun", "अर्जुन"), "Draupadi": ("draupadi", "द्रौपदी"), "Bhima": ("bhima", "भीम"),
+          "Indra": ("indra", "इंद्र"), "Kali": ("kali", "काली")}
+
+
+def next_hero(past: list[str]) -> str:
+    """The hero seen least recently in `past` (titles/episodes, newest first); never seen beats everyone."""
+    def last_seen(hero):
+        for n, text in enumerate(past):
+            if any(a in f" {text.lower()} " for a in HEROES[hero]):
+                return n
+        return len(past) + 1
+    return max(HEROES, key=last_seen)
+
+
+def _norm(title: str) -> str:
+    return re.sub(r"#\S+|[^\w\s]|\s+", " ", title.lower()).strip()
+
+
+def too_close(title: str, past: list[str]) -> bool:
+    """True when the Hindi part of `title` is (nearly) a title already posted."""
+    import difflib
+    t = _norm(re.split(r"[?!]", title)[0])
+    return any(difflib.SequenceMatcher(None, t, _norm(re.split(r"[?!]", p)[0])).ratio() > 0.8 for p in past if p)
+
+
+def _story_prompt(recent: list[str], hero: str = "", past_titles=()) -> str:
     return "\n".join([
         "You write one ~40-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        *([f"The MAIN character of this episode is {hero}: pick a story centred on {hero}."] if hero else []),
+        *(["These stories are already on the channel; never retell any of them, pick a different story: "
+           + " | ".join(t[:70] for t in past_titles[:300])] if past_titles else []),
         "Pick ONE short, authentic but SURPRISING episode or little-known fact from the Puranas, the Ramayana or the "
         "Mahabharata (about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, "
         "Bhishma, Karna...) that most viewers have NOT heard and will want to share: a shocking twist, a secret, a "
@@ -121,9 +156,17 @@ def parse_story(answer: dict, recent=()) -> dict:
             "tags": tags, "characters": str(answer.get("characters") or "").strip(), "scenes": scenes}
 
 
-def write_story(home: Path, models: list[str], recent: list[str], http=None) -> dict:
-    return G._run(home, _story_prompt(recent), models, http, schema=STORY_SCHEMA, timeout=120,
-                  parse=lambda a: parse_story(a, recent))[0]
+def write_story(home: Path, models: list[str], recent: list[str], http=None, past_titles=()) -> dict:
+    """`past_titles`: every title already on the channel, newest first (user: never the same story twice)."""
+    hero = next_hero(list(past_titles) + list(reversed(recent)))
+
+    def parse(a):
+        s = parse_story(a, recent)
+        if too_close(s["title"], list(past_titles)):
+            raise ValueError("this story's title is already on the channel")
+        return s
+    return G._run(home, _story_prompt(recent, hero, list(past_titles)), models, http, schema=STORY_SCHEMA,
+                  timeout=120, parse=parse)[0]
 
 
 def clip_prompt(story: dict, scene: dict) -> str:
@@ -565,7 +608,7 @@ def _pending(root: Path) -> Path | None:
 
 
 def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None, video_fn=None,
-                     tts_fn=None) -> dict:
+                     tts_fn=None, past_titles=()) -> dict:
     """Make one finished Short (nothing is uploaded). story_fn(home, models, recent) -> story dict;
     video_fn(prompt, out_path); tts_fn(text, out_path) writes a WAV."""
     root = Path(data) / "myth"
@@ -580,7 +623,9 @@ def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None
         if story_file.exists():
             story = json.loads(story_file.read_text(encoding="utf-8"))
         else:
-            story = (story_fn or write_story)(home, models, [h["episode"] for h in history][-RECENT:])
+            recent = [h["episode"] for h in history][-RECENT:]
+            story = (story_fn(home, models, recent) if story_fn else
+                     write_story(home, models, recent, past_titles=list(past_titles) + [h["title"] for h in reversed(history)]))
             story_file.write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
         scenes = story["scenes"]
         clips = [run / f"scene_{n}.mp4" for n in range(1, len(scenes) + 1)]
