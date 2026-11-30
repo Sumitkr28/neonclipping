@@ -86,7 +86,7 @@ def _story_prompt(recent: list[str]) -> str:
         "- scenes[].video: English prompt for a 10-second vertical clip: setting, fast action, dynamic camera "
         "movement, lighting, mood. Name the characters (their look comes from 'characters'). No blood or gore.",
         "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 12-16 words, "
-        "punchy, spoken FAST and excited in about 8 seconds (Gemini speaks and captions it inside the clip).",
+        "punchy, spoken FAST and excited in about 8 seconds (Gemini speaks it inside the clip).",
         "Reply with JSON only."])
 
 
@@ -123,13 +123,12 @@ def write_story(home: Path, models: list[str], recent: list[str], http=None) -> 
 
 
 def clip_prompt(story: dict, scene: dict) -> str:
-    """The whole scene for Gemini, voice and captions included (user: nothing is edited after Gemini)."""
+    """The whole scene for Gemini, voice included (user: nothing is edited after Gemini; no captions, 30 Nov)."""
     line = scene["narration"]
     return (f"{scene['video']}\nCharacters: {story['characters']}\n"
             f"Audio: a deep, energetic male Hindi narrator speaks this line clearly and quickly, finishing within "
             f"8 seconds, over epic devotional background music: \"{line}\"\n"
-            f"On-screen text: show exactly this Hindi line as bold white captions with a black outline in the lower "
-            f"third, timed with the voice: \"{line}\". No other text on screen.\n{CLIP_STYLE}")
+            f"On-screen text: none. No captions, subtitles, titles or any other text or letters on screen.\n{CLIP_STYLE}")
 
 
 def join(run: Path, clips: list[Path]) -> Path:

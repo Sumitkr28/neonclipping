@@ -247,3 +247,13 @@ class GeminiPromptBoxWaits(unittest.TestCase):
     def test_a_page_without_the_box_still_fails(self):
         with self.assertRaises(M.MythError):
             M._open_gemini(self.Page(ready_after=99), sleep=lambda s: None)
+
+
+class NoCaptions(unittest.TestCase):
+    """User (30 Nov): no captions on the mythology videos."""
+
+    def test_clip_prompt_asks_for_no_text_on_screen(self):
+        p = M.clip_prompt({"characters": "Ganesha"}, {"video": "A temple", "narration": "गणेश जी की कथा"})
+        self.assertIn("No captions, subtitles", p)
+        self.assertIn("गणेश जी की कथा", p)  # still spoken by the narrator
+        self.assertNotIn("bold white captions", p)
