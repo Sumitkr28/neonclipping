@@ -18,10 +18,10 @@ HINDI = "कैलाश पर्वत पर भगवान शिव गह
 
 
 def story_answer(**over):
-    a = {"episode": "Ganesha circles his parents", "title": "जब गणेश जी ने जीत लिया ब्रह्मांड! 😱 Lord Ganesha",
+    a = {"episode": "Ganesha circles his parents", "title": "गणेश जी ने कैसे जीत लिया ब्रह्मांड? 😱 Lord Ganesha",
          "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts"],
          "characters": "Ganesha: elephant head, golden skin, red dhoti.",
-         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI} for n in range(3)]}
+         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI + ("?" if n == 0 else "")} for n in range(M.SCENES)]}
     a.update(over)
     return a
 
@@ -53,12 +53,12 @@ class Temp(unittest.TestCase):
 class StoryTest(Temp):
     def test_valid_story_is_parsed(self):
         s = M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())))
-        self.assertEqual(len(s["scenes"]), 3)
+        self.assertEqual(len(s["scenes"]), M.SCENES)
         self.assertTrue(all(M.DEVANAGARI.search(x["narration"]) for x in s["scenes"]))
         self.assertEqual(s["tags"][:3], ["#ganesha", "#bhakti", "#shorts"])
         self.assertGreaterEqual(len(s["tags"]), 5)
         self.assertIn("Ganesha: elephant head", M.clip_prompt(s, s["scenes"][0]))  # same look in every clip
-        self.assertTrue(M.hook_of(s["title"]).startswith("जब गणेश"))
+        self.assertTrue(M.hook_of(s["title"]).startswith("गणेश जी"))
 
     def test_bad_stories_fall_through_to_the_next_model(self):
         bad = [story_answer(scenes=story_answer()["scenes"][:2]),
@@ -71,7 +71,7 @@ class StoryTest(Temp):
                     M.write_story(self.home, ["m1"], [], http=Http(reply(answer)))
         (self.home / "gemini_busy.json").unlink(missing_ok=True)  # m1 failed on purpose above: not overloaded
         http = Http(reply(bad[0]), reply(story_answer()))
-        self.assertEqual(len(M.write_story(self.home, ["m1", "m2"], [], http=http)["scenes"]), 3)
+        self.assertEqual(len(M.write_story(self.home, ["m1", "m2"], [], http=http)["scenes"]), M.SCENES)
 
     def test_history_avoids_repeats(self):
         recent = ["Ganesha circles his parents", "Hanuman lifts the mountain"]
@@ -208,8 +208,8 @@ class AssemblyTest(Temp):
         info = M._probe(r["video"])
         self.assertEqual((info["width"], info["height"]), (1080, 1920))  # the clips' own size, nothing added
         self.assertTrue(info["audio"])  # the silent scene 2 is filled with silence, the others keep their sound
-        self.assertAlmostEqual(info["duration"], 3 * 3.0, delta=0.4)  # the 3 clips joined, untrimmed
-        self.assertEqual(len(made), 3)
+        self.assertAlmostEqual(info["duration"], M.SCENES * 3.0, delta=0.4)  # the clips joined, untrimmed
+        self.assertEqual(len(made), M.SCENES)
         self.assertTrue(all("On-screen text" in p and "Hindi narrator" in p and "fast-paced" in p for p in made))
         self.assertEqual([p.name for p in r["video"].parent.iterdir()], ["final.mp4"])
         self.assertEqual(r["title"], story["title"])
@@ -257,3 +257,16 @@ class NoCaptions(unittest.TestCase):
         self.assertIn("No captions, subtitles", p)
         self.assertIn("गणेश जी की कथा", p)  # still spoken by the narrator
         self.assertNotIn("bold white captions", p)
+
+
+class QuestionFirst(unittest.TestCase):
+    """User (30 Nov): ~40 s, the title is a question and the narrator asks it first; no captions."""
+
+    def test_a_story_without_the_question_is_refused(self):
+        self.assertEqual(M.SCENES, 4)
+        M.parse_story(story_answer())
+        with self.assertRaises(ValueError):
+            M.parse_story(story_answer(title="जब गणेश जी ने जीत लिया ब्रह्मांड! 😱 Lord Ganesha"))
+        no_q = story_answer(); no_q["scenes"][0]["narration"] = HINDI
+        with self.assertRaises(ValueError):
+            M.parse_story(no_q)

@@ -1,6 +1,6 @@
 """One ~30 s Hindi mythology YouTube Short a day, hands-off.
 
-Gemini (API key) writes a 3-scene episode, the user's Gemini app (AI Pro, in the Studio Chrome over DevTools,
+Gemini (API key) writes a 4-scene episode, the user's Gemini app (AI Pro, in the Studio Chrome over DevTools,
 in a tab of our own) makes one 10 s portrait clip per scene, Gemini TTS narrates each scene in Hindi, and ffmpeg
 joins it all into data/myth/<run>/final.mp4 with Hindi captions and a yellow hook. Uploading is the caller's job.
 
@@ -21,7 +21,7 @@ import autopost_gemini as G
 import autopost_studio
 import encoders
 
-SCENES = 3
+SCENES = 4  # ~40 s (user, 30 Nov: 31-second Shorts lost viewers; 40 s for now)
 TITLE_MAX = 70  # asked for ~60
 RECENT = 80  # past episodes shown to Gemini
 PAD = 0.5  # seconds of picture after each narration line
@@ -63,7 +63,7 @@ class MythError(Exception):
 
 def _story_prompt(recent: list[str]) -> str:
     return "\n".join([
-        "You write one ~30-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        "You write one ~40-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
         "Pick ONE short, authentic but SURPRISING episode or little-known fact from the Puranas, the Ramayana or the "
         "Mahabharata (about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, "
         "Bhishma, Karna...) that most viewers have NOT heard and will want to share: a shocking twist, a secret, a "
@@ -71,12 +71,14 @@ def _story_prompt(recent: list[str]) -> str:
         "controversial claims.",
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
-        f"Exactly {SCENES} scenes that tell the episode with a beginning, a peak and an ending.",
-        "The first narration line must hook the viewer in the first 2 seconds (a surprising fact or a dramatic moment).",
+        f"Exactly {SCENES} scenes: the question, the build-up, the peak and the answer, told as one continuous story.",
+        "The first narration line ASKS the title's question out loud (it hooks the viewer in the first 2 seconds); "
+        "the last scene answers it. No pauses: every scene is narrated.",
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
-        f"- title: Hindi YouTube title in Devanagari, max 60 characters, ending with one emoji and a short English "
-        "part, in this style: 'जब कार्तिकेय ने ब्रह्मा जी को बना दिया था बंदी! 😱 Lord Kartikeya'. True to the story.",
+        f"- title: a curiosity QUESTION in Hindi (Devanagari) ending with '?', max 60 characters, then one emoji and a "
+        "short English part, in this style: 'गणेश जी की तीन पत्नियां कौन थीं? 😱 Lord Ganesha' or "
+        "'इस राक्षस ने भगवान विष्णु को क्यों खाया? 😱 Shaligram Mystery'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
         "question; separate the lines with \\n. No hashtags here.",
         "- hashtags: 5-8 hashtags, e.g. #mahadev #hindumythology #sanatandharma #bhakti #shorts.",
@@ -107,6 +109,8 @@ def parse_story(answer: dict, recent=()) -> dict:
     title, episode = str(answer.get("title") or "").strip(), str(answer.get("episode") or "").strip()
     if not DEVANAGARI.search(title) or len(title) > TITLE_MAX:
         raise ValueError("title is not Hindi or is too long")
+    if "?" not in title or "?" not in scenes[0]["narration"]:  # user (30 Nov): open with the question, title and voice
+        raise ValueError("the title or the first line is not a question")
     if not episode or episode.casefold() in {r.casefold() for r in recent}:
         raise ValueError("episode missing or already used")
     tags = list(dict.fromkeys(filter(None, map(_tag, answer.get("hashtags") or []))))[:8]
