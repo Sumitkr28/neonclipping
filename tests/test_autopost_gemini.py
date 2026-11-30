@@ -259,7 +259,7 @@ class RunTests(GeminiBase):
         log = autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data, gemini=down)
         state = autopost.load_state(self.home)
         self.assertEqual([u[0] for u in yt.uploads], ["a"])
-        self.assertEqual(yt.uploads[0][1], "Titled A #gta6 #viral #1")
+        self.assertEqual(yt.uploads[0][1], "Titled A #gta6 #gamingclips")
         self.assertNotIn("b", state["skipped"])
         self.assertIn("j", state["titles_retry_at"])
         self.assertTrue(any("Gemini" in line for line in log))
@@ -275,7 +275,7 @@ class RunTests(GeminiBase):
         yt = FakeYouTube()
         down = fake_gemini(error=AssertionError("run must not call Gemini again"))
         log = autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data, gemini=down)
-        self.assertEqual(yt.uploads[0][1], "GTA 6 Previewed title #gta6 #viral #1")
+        self.assertEqual(yt.uploads[0][1], "GTA 6 Previewed title #gta6 #gamingclips")
         self.assertFalse(any("failed" in line for line in log))
 
     def test_no_key_run_unchanged(self):
@@ -284,7 +284,7 @@ class RunTests(GeminiBase):
         autopost.save_state(self.state, self.home)
         yt = FakeYouTube()
         autopost.run(NOW, yt, FakeInstagram(connected=False), self.home, self.data)
-        self.assertEqual(yt.uploads[0][1], "Huge jump a #gta6 #viral #1")
+        self.assertEqual(yt.uploads[0][1], "Huge jump a #gta6 #gamingclips")
 
     def test_status_shows_gemini_and_waiting_count(self):
         self.write_job("j", [self.clip("a", 0, 40, 70)])
@@ -357,7 +357,7 @@ class ViralTitleTests(GeminiBase):
 
     def test_extra_hashtags_only_from_pool(self):
         t, _ = self.one("GTA 6 Fun", extra_hashtags=["electriccar", "#PS5", "ps5", "viral", "pov"])
-        self.assertEqual(t["tags"], ["ps5", "viral"])
+        self.assertEqual(t["tags"], ["ps5", "pov"])  # #viral is generic: never picked (30 Nov)
         self.state["hashtag_pool"] = {"tags": ["electriccar"], "refreshed_at": "x"}
         t, _ = self.one("GTA 6 Fun", extra_hashtags=["electriccar", "ps5"])
         self.assertEqual(t["tags"], ["electriccar"])  # the state pool overrides the config pool

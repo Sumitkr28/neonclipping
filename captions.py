@@ -1,7 +1,7 @@
 """Independent word-timed ASR, editable transcript and styled ASS/SRT."""
 from pathlib import Path
 from translit import to_hinglish
-import json,os,threading,subprocess
+import json,os,re,threading,subprocess
 MODELS={}
 ROMAN_PROMPT='Aaj hum GTA 6 ke baare mein baat karenge, yeh bahut mast hai. Kya haal hai bhai, chalo shuru karte hain. Matlab ekdum sahi hai, nahi yaar, bilkul.'
 DEVA_PROMPT='यह हिंदी और अंग्रेज़ी में गेमिंग वीडियो है। GTA, गेमप्ले, क्लिपिंग, वीडियो, टूल।'
@@ -52,6 +52,23 @@ def ascii_fold(text):
     folded=''.join(c for c in unicodedata.normalize('NFKD',text) if not unicodedata.combining(c))
     return ''.join(c for c in folded if ord(c)<128 or c in '’‘“”…।')
 
+SWEAR=re.compile(r"^(mother)?f+u*c*k\w*$|^fck\w*$|^shit\w*$|^bullshit\w*$|^bitch\w*$|^ass(hole)?s?$|^dick(s|head)?$|^pussy\w*$|^cunt\w*$|^nigg\w*$|^bastard\w*$|^whore\w*$|^slut\w*$")
+def mask_swears(words):
+    """Swear words masked in the captions (f***) and their times, to mute them (user, 30 Nov: YouTube showed Shorts
+    that swear to fewer people). YouTube's own captions already hide them as [ __ ]: those are muted too."""
+    out,mute=[],[]
+    for w in words:
+        text=str(w.get('text',''));core=re.sub(r'[^a-z]','',text.lower())
+        if re.fullmatch(r'\W*\[\s*_+\s*\]\W*|_+',text.strip()):mute.append((float(w['start']),float(w['end'])))
+        elif core and SWEAR.match(core):
+            mute.append((float(w['start']),float(w['end'])))
+            text=re.sub(r'[A-Za-z]+',lambda m:m.group()[0]+'*'*(len(m.group())-1),text,count=1)
+        out.append({**w,'text':text})
+    return out,mute
+def mute_filter(mute,pad=.05):
+    """An ffmpeg audio filter that silences those times, or None."""
+    if not mute:return None
+    return "volume=enable='"+'+'.join(f'between(t,{max(0,round(a-pad,2))},{round(b+pad,2)})' for a,b in mute)+"':volume=0"
 def collapse_repeats(words,limit=3):
     """Whisper sometimes loops on noisy audio ("chal chal chal chal chal ..."). A word said more than `limit` times in a row is cut back to `limit`
     (Hindi really does say "bhaag bhaag bhaag", so three in a row stay)."""

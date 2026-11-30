@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, FileResponse
 import uvicorn
 import math
 from layouts import CATALOG, geometry, render_graph, text_positions, output_settings
-from captions import transcribe, large_v3, write as write_captions, ANIMS, ascii_fold, collapse_repeats
+from captions import transcribe, large_v3, write as write_captions, ANIMS, ascii_fold, collapse_repeats, mask_swears, mute_filter
 import styling
 import brands
 import hooks
@@ -140,6 +140,7 @@ def export(b:dict):
       a=float(word['start']);z=float(word['end']);text=str(word['text'])[:100]
       if math.isfinite(a) and math.isfinite(z) and 0<=a<z<=end-start+.1:words.append({'start':a,'end':z,'text':text})
     else:words=transcribe(src,start,end,DATA,lambda msg:state[job].update(message=msg),b.get('language') or None)['words']
+   words,mute=mask_swears(words)     # user (30 Nov): swearing is muted and masked (YouTube showed such Shorts to fewer people)
    dur=end-start;g2=graph
    if plan:plan.data=DATA;plan.job=job;g2=plan.graph(graph,src,width,height,dur)
    placement=text_positions(layout,top,position,width,height);hook_y=placement['hook_y'];caption_pos=placement['caption_y'];hook_text=str(b.get('hook',''))
@@ -151,6 +152,7 @@ def export(b:dict):
    fc=g2+f';[base]ass={ass}[v]'
    af,amap=plan.audio(dur) if plan else (None,None)
    if af:fc+=';'+af
+   if mute_filter(mute):fc+=f";[{(amap or '0:a').strip('[]')}]{mute_filter(mute)}[muted]";amap='[muted]'
    state[job].update(message='Rendering vertical clip with '+style+' captions' if words else 'Rendering vertical clip')
    base=['ffmpeg','-y','-v','error','-ss',str(start),'-t',str(end-start),'-i',str(src),*(plan.inputs if plan else []),'-filter_complex',fc,'-map','[v]','-map',amap or '0:a?','-t',str(dur),'-c:a','aac','-b:a','160k','-movflags','+faststart']
    if fps:base+=['-r',str(fps),'-fps_mode','cfr']

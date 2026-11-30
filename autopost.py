@@ -400,9 +400,9 @@ def _plain(s: str) -> str:
 
 
 def youtube_title(c: Clip, topic: str = "") -> str:
-    """'<title> #gta6 #viral #1' (user's choice), within YouTube's 100 chars."""
+    """'<title> #gta6 #gamingclips', within YouTube's 100 chars."""
     t = clean_tag(topic.replace(" ", ""))
-    tag = (f" #{t}" if t else "") + " #viral #1"  # user's choice: "#gta6 #viral" (not "#Shorts"), plus #1 (29 Nov)
+    tag = (f" #{t}" if t else "") + " #gamingclips"  # user (30 Nov, Studio's advice): specific tags, not #viral #1
     return _plain(c.title).strip()[:100 - len(tag)].rstrip() + tag
 
 
@@ -1344,9 +1344,14 @@ def hashtag_pool(state: dict, config: dict) -> list[str]:
     return (state.get("hashtag_pool") or {}).get("tags") or config["hashtag_pool"]
 
 
+# user (30 Nov): YouTube Studio's Gemini said generic tags like these don't help anyone find the Shorts
+GENERIC_TAGS = {"viral", "viralshort", "viralshorts", "viralvideo", "usashorts", "trending", "trend", "fyp", "foryou",
+                "foryoupage", "explore", "explorepage", "1", "new", "viralnow"}
+
+
 def _picks(raw, pool: list[str]) -> list[str]:
-    """Up to 2 of Gemini's extra hashtags, only those in the pool."""
-    allowed = {clean_tag(t) for t in pool} - {""}
+    """Up to 2 of Gemini's extra hashtags, only those in the pool (never a generic one)."""
+    allowed = {clean_tag(t) for t in pool} - {""} - GENERIC_TAGS
     out: list[str] = []
     for t in raw if isinstance(raw, list) else []:
         t = clean_tag(t)
@@ -1383,7 +1388,7 @@ def refresh_hashtag_pool(state: dict, config: dict, home: Path, now: datetime,
         views: dict[str, int] = {}
         for v in videos:
             for t in {t.lower() for t in re.findall(r"#(\w+)", f"{v['title']} {v['description']}")}:
-                if t.isascii() and t not in core:
+                if t.isascii() and t not in core and t not in GENERIC_TAGS:
                     used[t] = used.get(t, 0) + 1
                     views[t] = views.get(t, 0) + int(v["views"])
         tags = sorted((t for t in used if used[t] >= POOL_MIN_VIDEOS), key=lambda t: (-views[t], t))[:POOL_SIZE]

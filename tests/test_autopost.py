@@ -100,7 +100,7 @@ class CaptionFormatTests(Base):
 
     def test_youtube_and_social_text_formats(self):
         c = self.vc()
-        self.assertEqual(autopost.youtube_title(c), "GTA 6 Driving Was Way Too Close! 😭 #viral #1")
+        self.assertEqual(autopost.youtube_title(c), "GTA 6 Driving Was Way Too Close! 😭 #gamingclips")
         self.assertEqual(
             autopost.youtube_description(c, "MrBeast Gaming", self.config),
             "He clips the wall at full speed\nWould you drive it like this?\n\nCredit: MrBeast Gaming\n\n"
@@ -154,11 +154,11 @@ class CaptionFormatTests(Base):
     def test_youtube_title_limit(self):
         c = Clip("a", "j", "x" * 150, "h", 1, 0, 1, True)
         t = autopost.youtube_title(c)
-        self.assertTrue(len(t) <= 100 and t.endswith(" #viral #1"))
-        self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #viral #1")
-        self.assertEqual(autopost.youtube_title(self.mk("a"), "GTA 6"), "Huge jump #gta6 #viral #1")
+        self.assertTrue(len(t) <= 100 and t.endswith(" #gamingclips"))
+        self.assertEqual(autopost.youtube_title(self.mk("a")), "Huge jump #gamingclips")
+        self.assertEqual(autopost.youtube_title(self.mk("a"), "GTA 6"), "Huge jump #gta6 #gamingclips")
         t = autopost.youtube_title(c, "GTA 6")
-        self.assertTrue(len(t) <= 100 and t.endswith(" #gta6 #viral #1"))
+        self.assertTrue(len(t) <= 100 and t.endswith(" #gta6 #gamingclips"))
 
 
 class ScheduleTests(Base):
@@ -336,7 +336,7 @@ class SourceTests(Base):
 class CaptionTests(Base):
     def test_angle_brackets_stripped_and_empty_credit_omitted(self):
         c = Clip("a", "j", "Big <b>jump</b>", "Hook <x>", 5, 0, 10, True)
-        self.assertEqual(autopost.youtube_title(c), "Big bjump/b #viral #1")
+        self.assertEqual(autopost.youtube_title(c), "Big bjump/b #gamingclips")
         self.assertNotIn("<", autopost.youtube_description(c, "Chan<", self.config))
         self.assertNotIn("Credit", autopost.instagram_caption(c, "", self.config))
         self.assertIn("Credit: Chan", autopost.instagram_caption(c, "Chan", self.config))

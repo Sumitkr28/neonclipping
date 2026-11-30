@@ -969,9 +969,9 @@ class PoolRefreshTests(Base):
         yt.top = self.vids()
         lines = self.refresh(yt)
         # views: viral 1150, funny 160, ps5 150; cafe is not ASCII, solo/rockstar used once, core excluded
-        self.assertEqual(self.state["hashtag_pool"], {"tags": ["viral", "funny", "ps5"],
+        self.assertEqual(self.state["hashtag_pool"], {"tags": ["funny", "ps5"],
                                                       "refreshed_at": "2026-11-21T12:00:00Z"})
-        self.assertTrue(lines and "#viral" in lines[0])
+        self.assertTrue(lines and "#funny" in lines[0] and "#viral" not in lines[0])  # generic tags left out (30 Nov)
         self.assertEqual(yt.searches[0][0], "GTA 6")
         self.assertEqual(yt.searches[0][1], "2026-11-14T12:00:00Z")
         # fresh pool: no new search for 7 days, then one more
