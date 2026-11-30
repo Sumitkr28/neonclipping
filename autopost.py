@@ -1423,7 +1423,7 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
                 config["gemini_models"], banned=list(COPIED_TITLES), topic=config["topic"], pool=pool)
         except Exception as e:  # GeminiError, or anything odd: never let titling stop posting
             retry[job_id] = _iso(now + TITLES_RETRY)
-            lines.append(f"Gemini titles for job {job_id} failed, retrying in 60 minutes: {e}")
+            lines.append(f"Gemini titles for job {job_id} failed, retrying in {TITLES_RETRY.seconds // 60} min: {e}")
             continue
         retry.pop(job_id, None)
         taken = {norm_title(p.get("title") or "") for p in state["posts"].values()}
