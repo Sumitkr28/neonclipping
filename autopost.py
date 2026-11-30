@@ -1897,11 +1897,7 @@ def _studio_step(state: dict, config: dict, now: datetime, yt, home: Path, data:
         try:
             out = data / f"{cid}-cover.jpg"
             if config.get("covers") == "gemini_app":  # user (25 Nov): the Gemini app draws it, 9:16, its own big text
-                app = app or __import__("autopost_myth")
-                label = (state.get("titles", {}).get(cid) or {}).get("thumb") or p.get("title", "")  # user: not always a question
-                designs, best = [app.gemini_image(app_thumb_prompt(label, cid),
-                                                  data / "studio_thumbs" / f"{y['video_id']}_app.png")], 0
-                autopost_cover.caption_image(designs[0], "", out, badge=False)  # 1080x1920 JPEG, nothing added
+                designs, best = [_app_cover(state, cid, p.get("title", ""), data, app)], 0
             else:
                 designs = studio.gemini_designs(y["video_id"], data / "studio_thumbs")
                 best = 0
@@ -1971,8 +1967,18 @@ def _sync_youtube_thumbnails(state: dict, now: datetime, yt, home: Path, data: P
         log(f"Cover for {cid} taken from its YouTube thumbnail")
 
 
+def _app_cover(state: dict, cid: str, title: str, data: Path, app=None) -> Path:
+    """data/<clip>-cover.jpg drawn by the user's Gemini app: 9:16, the clip's cover label as big text (25 Nov)."""
+    import autopost_cover
+    app = app or __import__("autopost_myth")
+    label = (state.get("titles", {}).get(cid) or {}).get("thumb") or title  # user: not always a question
+    img = app.gemini_image(app_thumb_prompt(label, cid), data / "studio_thumbs" / f"{cid}_app.png")
+    autopost_cover.caption_image(img, "", data / f"{cid}-cover.jpg", badge=False)  # 1080x1920 JPEG, nothing added
+    return data / f"{cid}-cover.jpg"
+
+
 def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_down=False,
-                           events=None, fb=autopost_facebook) -> None:
+                           events=None, fb=autopost_facebook, app=None) -> None:
     """Pre-upload Reels for slots in the next instagram_prepare_hours; the cloud bot publishes them."""
     if state.get("bot_paused"):
         return
@@ -1999,12 +2005,13 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
                 and cid not in state["skipped"]
                 and (p.get("youtube") or {}).get("publish_at")
                 and et_date(_parse(p["youtube"]["publish_at"])) == day]
-        if not pool and yt_down:
+        if not pool:  # YouTube down, or (user, 30 Nov) it posts 1 a day while Instagram posts 2: a waiting clip
             fresh = [c for c in clips if c.id not in state["posts"] and c.id not in state["skipped"]
                      and c.id not in taken]
-            if fresh:  # candidates() sorts best first
+            if fresh:  # candidates() sorts best first; YouTube up: it keeps the best, Instagram gets the last
                 # recorded in posts only after prepare succeeds, so a failed try leaves the clip eligible
-                pool = [(fresh[0].id, _post_record(fresh[0]))]
+                pick = fresh[0] if yt_down else fresh[-1]
+                pool = [(pick.id, _post_record(pick))]
         while pool:
             cid, post = max(pool, key=lambda x: x[1]["viral"])
             path = data / f"{cid}.mp4"
@@ -2016,6 +2023,13 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         else:
             continue
         c = _post_clip(cid, post)
+        if (config.get("covers") == "gemini_app" and not (post.get("youtube") or {}).get("video_id")
+                and not (data / f"{cid}-cover.jpg").exists()):
+            try:  # an Instagram-only clip has no YouTube thumbnail to copy: the Gemini app draws its cover too
+                _app_cover(state, cid, post.get("title", ""), data, app)
+                __import__("autopost_studio").close_chrome()
+            except Exception as e:
+                log(f"Instagram cover for {cid} not drawn, default frame: {e!r}")
         cover = _instagram_cover(cid, post, config, fb, home, data, log, text=_cover_text(state, cid, post))
         try:
             job = state["jobs"].get(c.job, {})

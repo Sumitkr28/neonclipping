@@ -197,6 +197,31 @@ class GeminiAppThumbnails(unittest.TestCase):
         self.assertEqual(calls, [("draw", True), ("thumb", "VA", "a-cover.jpg")])
         self.assertTrue(state["posts"]["a"]["youtube"]["studio"])
 
+    def test_instagram_only_clip_gets_its_own_app_cover(self):
+        """User (30 Nov): YouTube 1 a day, Instagram 2: the extra Reel is a waiting clip, with a Gemini-app cover."""
+        import sys
+        from unittest import mock
+        from PIL import Image
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
+        clips = [autopost.Clip(cid, "J", f"Clip {cid}", "hook", 50, 0, 40, True) for cid in ("best", "other")]
+        for c in clips:
+            (d / f"{c.id}.mp4").write_bytes(b"x")
+        drawn, prepared = [], []
+
+        def draw(prompt, out):
+            out.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (768, 1376)).save(out); drawn.append(out.name)
+            return out
+        ig = types.SimpleNamespace(prepare_reel=lambda home, path, caption, cover_url=None:
+                                   prepared.append((path.name, cover_url)) or "C1")
+        fb = types.SimpleNamespace(public_image_url=lambda home, img: f"https://img/{img.name}")
+        state = {"jobs": {"J": {}}, "posts": {}, "skipped": {}, "titles": {}}
+        config = {**autopost.DEFAULT_CONFIG, "covers": "gemini_app", "instagram_per_day": 1}
+        with mock.patch.dict(sys.modules, {"autopost_studio": types.SimpleNamespace(close_chrome=lambda: None)}):
+            autopost._run_instagram_prepare(state, config, clips, NOW, ig, d, d, lambda m: None, fb=fb,
+                                            app=types.SimpleNamespace(gemini_image=draw))
+        self.assertEqual(prepared[0], ("other.mp4", "https://img/other-cover.jpg"))  # YouTube keeps the best
+        self.assertEqual(drawn[0], "other_app.png")
+
     def test_app_mode_runs_on_its_own_and_never_composes_a_cover(self):
         from unittest import mock
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); d = Path(tmp.name)
