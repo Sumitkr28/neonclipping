@@ -40,7 +40,7 @@ ET = ZoneInfo("America/New_York")
 IST = ZoneInfo("Asia/Kolkata")
 UTC = timezone.utc
 
-LOCK_STALE_SECONDS = 2 * 3600
+LOCK_STALE_SECONDS = 45 * 60  # a normal run takes minutes; older = frozen (laptop sleep) or hung: taken over (1 Dec)
 ACTIVITY_TITLE = re.compile(r"^Activity highlight \d+$")
 # Example titles from NeonClipping's smart.py prompt that small local models copy verbatim.
 COPIED_TITLES = ("The keys were in his pocket?!", "Wait, this jet has an ejection seat?!",
@@ -803,7 +803,7 @@ def auto_clean(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
 def _try_create(path: Path, now: float) -> bool:
     try:
         with open(path, "x") as f:
-            f.write(str(now))
+            f.write(f"{now} {os.getpid()}")  # the pid: a run frozen past LOCK_STALE_SECONDS is stopped (user, 1 Dec)
         return True
     except FileExistsError:
         return False
@@ -813,11 +813,28 @@ def _lock_started(path: Path) -> float | None:
     """Acquire time of a lock file; None if it vanished."""
     try:
         try:
-            return float(path.read_text())
-        except ValueError:
+            return float(path.read_text().split()[0])
+        except (ValueError, IndexError):
             return path.stat().st_mtime  # corrupt or empty: fall back to mtime
     except FileNotFoundError:
         return None
+
+
+def _stop_holder(path: Path) -> None:
+    """Stop the process that left a stale lock (frozen by a laptop sleep, or hung): two runs never overlap."""
+    try:
+        pid = int(path.read_text().split()[1])
+    except (OSError, ValueError, IndexError):
+        return
+    if pid == os.getpid():
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
 
 
 def acquire_lock(home: Path = HOME, now: float | None = None) -> bool:
@@ -829,6 +846,7 @@ def acquire_lock(home: Path = HOME, now: float | None = None) -> bool:
     started = _lock_started(path)
     if started is not None and now - started < LOCK_STALE_SECONDS:
         return False
+    _stop_holder(path)
     # Stale (or vanished): move it aside so only one racer can recreate it.
     moved = home / f"run.lock.stale.{os.getpid()}.{time.time_ns()}"
     try:
@@ -2306,7 +2324,8 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
         rec = {**rec, "tries": max(0, rec.get("tries", 1) - 1), "at": rec["retry_after"]}
         rec.pop("retry_after")
     if rec:  # retry a failed (or crashed) day: up to 3 tries, 30 minutes apart (Gemini is often overloaded)
-        stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(hours=3)
+        # making takes 20-40 min; longer means its process died (a laptop sleep): try again (was 3 h, user 1 Dec)
+        stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(minutes=75)
         if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= 3                 or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
             return
     made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1}

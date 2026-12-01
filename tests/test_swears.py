@@ -39,3 +39,20 @@ class YouTubeCut(unittest.TestCase):
         self.assertAlmostEqual(autopost.media_seconds(out), 22, delta=0.6)
         self.assertEqual(autopost.youtube_cut(clip, {"score": 8}), clip)  # no window: the whole clip
         self.assertEqual(autopost.youtube_cut(clip, {"score": 8, "best_start": 0, "best_end": 9}), clip)  # too short
+
+
+class FrozenRunIsStopped(unittest.TestCase):
+    """User (1 Dec): runs frozen by a laptop sleep kept everything stuck; the next run takes over and stops it."""
+
+    def test_stale_lock_holder_is_killed_and_the_lock_taken(self):
+        import subprocess, sys, tempfile, time
+        from pathlib import Path
+        import autopost
+        home = Path(tempfile.mkdtemp())
+        frozen = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(frozen.kill)
+        (home / "run.lock").write_text(f"{time.time() - autopost.LOCK_STALE_SECONDS - 5} {frozen.pid}")
+        self.assertTrue(autopost.acquire_lock(home))
+        frozen.wait(timeout=10)  # stopped, not left running next to the new run
+        self.assertIsNotNone(frozen.returncode)
+        self.assertFalse(autopost.acquire_lock(home))  # the new run holds it now
