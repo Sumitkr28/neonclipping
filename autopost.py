@@ -935,16 +935,8 @@ class Neon:
                 return False
         if up():
             return
-        env = {**os.environ, "NEONCLIPPING_PORT": str(urlparse(self.url).port or 8770)}
-        # visible console on purpose: the user closes it before running clean.ps1
-        subprocess.Popen([str(self.root / ".venv" / "Scripts" / "python.exe"), "app.py"],
-                         cwd=self.root, env=env, creationflags=0x00000010)  # CREATE_NEW_CONSOLE
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            if up():
-                return
-            time.sleep(2)
-        raise RuntimeError("NeonClipping did not start within 90 seconds")
+        # user (2 Dec): never opened automatically; they start it themselves with the `neon` command
+        raise RuntimeError(NEON_OFF)
 
 
 _INFO: dict[str, dict] = {}
@@ -1235,6 +1227,9 @@ def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layo
                           "approved": not config["review"], "layout": layout}
 
 
+NEON_OFF = "NeonClipping is not running: on the laptop, open a terminal and type  neon  (then send the link again)"
+
+
 def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, say=None,
               known: dict | None = None, pick=None, fetch=fetch_parts) -> str:
     """`known` is the real state, so a repeat video is refused even though `state` is a scratch.
@@ -1243,10 +1238,10 @@ def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, 
     neon = neon or Neon(config)
     details = info(url)  # first: if this fails, no NeonClipping job is left untracked
     _refuse_known(known if known is not None else state, url, details[2])
+    neon.ensure_running()  # before Gemini's work: NeonClipping off means the user is told at once (2 Dec)
     if pick and say:
         say("Gemini is choosing the best moments...")
     picked = pick(url, details[0], config) if pick else None  # before the download: a failure leaves nothing behind
-    neon.ensure_running()
     sid, link_job = "", ""
     moments, english = (picked[0], picked[1]) if picked else ([], [])
     if picked and config.get("parts_only"):
@@ -2828,11 +2823,6 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             except Exception as e:
                 log(f"Instagram token refresh failed: {e!r}")
         state["last_run"] = _iso(now)
-        if data == DATA:  # the real install only (tests use their own folders)
-            try:  # laptop restarts (26 and 27 Nov) left NeonClipping down: edits and live streams stopped
-                Neon(config, data).ensure_running()
-            except Exception as e:
-                log(f"NeonClipping could not be started: {e!r}")
         try:
             lines.extend(refresh_hashtag_pool(state, config, home, now, youtube))
         except Exception as e:

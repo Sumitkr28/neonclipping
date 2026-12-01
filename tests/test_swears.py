@@ -56,3 +56,17 @@ class FrozenRunIsStopped(unittest.TestCase):
         frozen.wait(timeout=10)  # stopped, not left running next to the new run
         self.assertIsNotNone(frozen.returncode)
         self.assertFalse(autopost.acquire_lock(home))  # the new run holds it now
+
+
+class NeonIsNeverAutoStarted(unittest.TestCase):
+    """User (2 Dec): no window popping up; they start NeonClipping with the `neon` command."""
+
+    def test_off_means_a_clear_message_not_a_new_window(self):
+        from unittest import mock
+        import autopost
+        neon = autopost.Neon({"neon_url": "http://127.0.0.1:9"})
+        with mock.patch.object(neon, "_req", side_effect=OSError("refused")), mock.patch("subprocess.Popen") as popen:
+            with self.assertRaises(RuntimeError) as e:
+                neon.ensure_running()
+        self.assertIn("type  neon", str(e.exception))
+        popen.assert_not_called()
