@@ -145,8 +145,20 @@ class Apply(Base):
         self.apply({"paused": False, "held": []})
         self.assertFalse(self.state["bot_paused"])
 
-    def test_add_command_spawns_detached(self):
+    def test_a_link_sent_while_neonclipping_is_off_waits_for_neon(self):
+        """User (2 Dec): no auto-start, but a queued link is never lost: it starts once `neon` is typed."""
+        with mock.patch("autopost.subprocess.Popen") as popen, mock.patch.object(autopost.Neon, "is_up", return_value=False):
+            self.apply({"commands": [{"id": "a", "cmd": "add", "args": ["https://youtu.be/abc"]}]})
+        popen.assert_not_called()
+        self.assertEqual(self.state["pending_adds"], [["https://youtu.be/abc"]])
+        self.assertIn("type  neon", self.events[-1]["text"])
         with mock.patch("autopost.subprocess.Popen") as popen:
+            autopost.start_pending_adds(self.state, self.config, self.data, lambda m: None, up=True)
+        self.assertEqual(popen.call_args.args[0][2:], ["add", "https://youtu.be/abc"])
+        self.assertNotIn("pending_adds", self.state)
+
+    def test_add_command_spawns_detached(self):
+        with mock.patch("autopost.subprocess.Popen") as popen, mock.patch.object(autopost.Neon, "is_up", return_value=True):
             self.apply({"commands": [{"id": "a", "cmd": "add", "args": ["https://youtu.be/abc", "Bobby VanRiper"]},
                                      {"id": "b", "cmd": "add", "args": ["https://youtu.be/def"]},
                                      {"id": "c", "cmd": "add", "args": ["--evil"]}]})

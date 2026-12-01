@@ -926,17 +926,16 @@ class Neon:
         """English captions for a downloaded source: /make reads them when given that source's id."""
         self._req("POST", "/transcripts/import", {"id": source_id, "language": "en", "words": words}, timeout=120)
 
+    def is_up(self) -> bool:
+        try:
+            self._req("GET", "/healthz", timeout=3)
+            return True
+        except OSError:
+            return False
+
     def ensure_running(self) -> None:
-        def up() -> bool:
-            try:
-                self._req("GET", "/healthz", timeout=3)
-                return True
-            except OSError:
-                return False
-        if up():
-            return
-        # user (2 Dec): never opened automatically; they start it themselves with the `neon` command
-        raise RuntimeError(NEON_OFF)
+        if not self.is_up():  # user (2 Dec): never opened automatically; they start it with the `neon` command
+            raise RuntimeError(NEON_OFF)
 
 
 _INFO: dict[str, dict] = {}
@@ -1228,6 +1227,14 @@ def _record_job(job: str, url: str, state: dict, config: dict, info: tuple, layo
 
 
 NEON_OFF = "NeonClipping is not running: on the laptop, open a terminal and type  neon  (then send the link again)"
+
+
+def start_pending_adds(state: dict, config: dict, data: Path, log, up=None) -> None:
+    """Links sent while NeonClipping was off start as soon as the user has typed `neon` (user, 2 Dec)."""
+    if state.get("pending_adds") and (up if up is not None else Neon(config, data).is_up()):
+        for a in state.pop("pending_adds"):
+            _spawn_add(a[0], a[1].strip() if len(a) > 1 else "")
+            log(f"Started the waiting link {a[0]}")
 
 
 def add_video(url: str, state: dict, config: dict, neon=None, info=source_info, say=None,
@@ -2187,6 +2194,10 @@ def doing(text: str, home: Path | None = None):
 def now_doing(state: dict, home: Path, data: Path, now: datetime) -> list[dict]:
     """Everything the laptop works on right now, as {"text", "since"}: live stream, tasks, NeonClipping edits."""
     out = []
+    if state.get("pending_adds"):
+        n = len(state["pending_adds"])
+        out.append({"text": f"📥 {n} link{'s' if n > 1 else ''} waiting: type  neon  on the laptop to start clipping",
+                    "since": ""})
     live = state.get("live") or {}
     if live.get("id"):
         who = f"{live['channel']}'s" if live.get("channel") else "a"
@@ -2578,6 +2589,11 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
         if cmd == "add":
             if not args or not re.match(r"^https?://", args[0]):
                 return True, "That does not look like a video link."
+            if not Neon(config, data).is_up():  # user (2 Dec): no auto-start; the link waits until `neon` is typed
+                waiting = state.setdefault("pending_adds", [])
+                if args[:2] not in waiting:
+                    waiting.append(args[:2])
+                return True, "📥 Link saved. NeonClipping is off: type  neon  on the laptop and it starts by itself."
             _spawn_add(args[0], args[1].strip() if len(args) > 1 else "")
             return True, "Started: downloading and making clips. I will message you when they are ready."
         if cmd == "live":
@@ -2823,6 +2839,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             except Exception as e:
                 log(f"Instagram token refresh failed: {e!r}")
         state["last_run"] = _iso(now)
+        try:
+            start_pending_adds(state, config, data, log)
+        except Exception as e:
+            log(f"Waiting links not started: {e!r}")
         try:
             lines.extend(refresh_hashtag_pool(state, config, home, now, youtube))
         except Exception as e:
