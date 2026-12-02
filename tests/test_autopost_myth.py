@@ -292,3 +292,15 @@ class NewStoriesWrite(Temp):
         with self.assertRaises(G.GeminiError):
             M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())),
                           past_titles=["गणेश जी ने कैसे जीत लिया ब्रह्मांड? Lord Ganesha"])
+
+
+class StudioIdeas(Temp):
+    """User (2 Dec): the stories YouTube Studio's Gemini suggested are told first, in order."""
+
+    def test_the_idea_is_in_the_prompt_and_the_hero_rotation_waits(self):
+        http = Http(reply(story_answer()))
+        M.write_story(self.home, ["m1"], [], http=http, idea="When baby Hanuman mistook the Sun for a fruit")
+        prompt = http.reqs[0]["contents"][0]["parts"][0]["text"]
+        self.assertIn("Tell THIS story", prompt)
+        self.assertIn("baby Hanuman mistook the Sun", prompt)
+        self.assertNotIn("The MAIN character of this episode is", prompt)

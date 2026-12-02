@@ -248,6 +248,9 @@ def watch_moments(home: Path, url: str, video_title: str, duration: float, count
             + f", from {_hms(a)} to {_hms(b)}.",
             f"Find up to {want} moment{'s' if want > 1 else ''} that would make a gamer scrolling Shorts STOP and "
             "watch to the end. " + JUDGE,
+            # user (2 Dec): what YouTube Studio's Gemini says gets gaming Shorts views right now
+            "Prefer what is getting views right now: unscripted NPC reactions, police chases and escapes, wildlife "
+            "attacks, 'can it happen?' tests and experiments, crazy physics, crashes and fails.",
             f"Each moment is {min_len} to {max_len} seconds long, starts right on the action (the first second must "
             "already be exciting) and ends just after the payoff. Fewer moments, or none, if this part is dull.",
             "score: 1-10, honest and strict (9-10 = could go viral, 7 = good, 5 = ordinary gameplay, 3 = boring).",
