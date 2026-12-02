@@ -61,6 +61,10 @@ def _prompt(video_title: str, clips, banned, topic="GTA 6", pool=()) -> str:
         f"'POV: you rob a pawn shop in {topic}'. Never copy these; write about this clip.",
         "- Vary the style across the clips (question, POV, reaction, bold claim, number): no two titles may "
         "start the same way.",
+        # user (2 Dec, YouTube Studio): breakout clips name the streamer ("IShowSpeed Playing GTA 6 for the First Time 😭")
+        "- If the source video or its channel names the streamer (IShowSpeed, Kai Cenat, CaseOh, Peanut, xQc...), "
+        "START the title with that streamer's name, e.g. 'IShowSpeed panics over alligators in GTA 6 💀'. Never "
+        "name anyone who is not in the source video's title or channel.",
         "- hook: line 1 of the description, max 90 chars, one real detail from the clip.",
         "- description: line 2, one line, max 150 chars, a short call to action with a question.",
         "- thumb: the cover label, 1-3 WORDS in caps: the single most clickable thing in the clip (an object, "

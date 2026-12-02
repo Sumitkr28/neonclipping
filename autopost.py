@@ -869,6 +869,8 @@ def release_lock(home: Path = HOME) -> None:
 # Run loop, intake and CLI. Everything below talks to the outside world.
 # ---------------------------------------------------------------------------
 
+BOT_SYNC_EVERY = timedelta(minutes=5)  # Cloudflare KV free tier: 1,000 writes a day
+
 YOUTUBE_LOCKED_MSG = ("YouTube forced uploads private: apply for the API audit, "
                       "then run resume-youtube")
 MAX_ATTEMPTS = 3
@@ -1471,8 +1473,9 @@ def ensure_titles(state: dict, config: dict, data: Path = DATA, home: Path = HOM
             lines.append("Gemini time budget spent: remaining jobs wait for the next run")
             break
         try:
-            got, model = gemini.write_titles(
-                home, job.get("title", ""), [(c.id, _spoken(c.id, data)) for c in todo],
+            got, model = gemini.write_titles(  # the uploader's channel too: the streamer's name for the title (2 Dec)
+                home, job.get("title", "") + (f" (channel: {job['channel']})" if job.get("channel") else ""),
+                [(c.id, _spoken(c.id, data)) for c in todo],
                 config["gemini_models"], banned=list(COPIED_TITLES), topic=config["topic"], pool=pool)
         except Exception as e:  # GeminiError, or anything odd: never let titling stop posting
             retry[job_id] = _iso(now + TITLES_RETRY)
@@ -2935,8 +2938,13 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 log(f"Instagram step failed: {e!r}")
         if bot_configured(home):  # last, in its own isolation: posting is already done and saved
             save_state(state, home)
-            synced = _bot_sync(state, config, home, data, now, events, youtube, log, bot, facebook)
+            # runs are every minute, but every sync costs the bot ~2 of its 1,000 free daily KV writes (limit hit on
+            # 1 Dec): sync every BOT_SYNC_EVERY, or at once when there is news (events) for the user
+            last = state.get("bot_synced_at")
+            due = events or state.get("bot_events") or not last or now - _parse(last) >= BOT_SYNC_EVERY
+            synced = due and _bot_sync(state, config, home, data, now, events, youtube, log, bot, facebook)
             if synced:  # cleanup only on state the Worker has just corrected (pause/hold/reschedule)
+                state["bot_synced_at"] = _iso(now)
                 _clean_step(state, config, data, home, now, state["bot_events"], log)
         else:
             _clean_step(state, config, data, home, now, events, log)

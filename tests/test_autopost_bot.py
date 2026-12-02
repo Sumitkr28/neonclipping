@@ -644,6 +644,16 @@ class FinalFixes(Base):
         self.assertEqual([e["kind"] for e in ev], ["failed"])
 
     # I2: token failures reach Telegram once and show in the snapshot
+    def test_the_bot_hears_from_the_laptop_every_5_minutes_not_every_run(self):
+        """1 Dec: a sync every 1-minute run used up Cloudflare's 1,000 free daily KV writes."""
+        w = FakeWorker()
+        self.run_at(RUN_NOW, FakeYouTube(), w)
+        self.run_at(RUN_NOW + timedelta(minutes=1), FakeYouTube(), w)  # nothing new: no sync
+        self.assertEqual(len(w.payloads), 1)
+        self.run_at(RUN_NOW + autopost.BOT_SYNC_EVERY, FakeYouTube(), w)
+        self.assertEqual(len(w.payloads), 2)
+
+    @mock.patch.object(autopost, "BOT_SYNC_EVERY", timedelta(0))  # several syncs in the same minute on purpose
     def test_token_failures_reach_telegram_once_and_show_in_the_snapshot(self):
         self.write_job("j", [self.clip("c1", 0, 40)])
         w = FakeWorker()
