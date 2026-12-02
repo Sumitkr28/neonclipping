@@ -316,3 +316,13 @@ class GeminiAppHotSpots(unittest.TestCase):
         self.assertNotIn("words", calls)  # no caption hot-spot requests
         self.assertEqual(calls["windows"][0], (600 - autopost.SPOT_PAD, 644 + autopost.SPOT_PAD))
         self.assertEqual(moments[0]["title"], "Bear")
+
+
+class EnglishOnly(unittest.TestCase):
+    """User (3 Dec): the new gaming channel is English only."""
+
+    def test_a_hindi_video_is_refused_with_a_clear_reason(self):
+        cfg = {**CONFIG, "english_only": True}
+        with self.assertRaises(RuntimeError) as e:
+            autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", cfg, words_of=words_of("hi"), gem=None)
+        self.assertIn("English only", str(e.exception))

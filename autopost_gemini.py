@@ -289,8 +289,9 @@ def rate_clip(home: Path, clip: Path, title: str, models: list[str], http=None) 
               "gameplay, 3 = boring). why: one short English sentence. title_shown: true only if what the title "
               "promises (its main subject or event) is clearly on screen for a good part of the Short, not only in "
               "the last few seconds or not at all. best_start, best_end: whole seconds in this Short marking its best "
-              "20-25 second part for YouTube Shorts: it starts right on the action (no slow setup or talking first), "
-              "includes the payoff and what the title promises, and ends right after the payoff. "
+              "30-40 second part for YouTube Shorts (the whole Short if all of it is good): it starts right on the "
+              "action (no slow setup or talking first), includes the payoff and what the title promises, and ends "
+              "right after the payoff. "
               'Reply with JSON only: {"score": 7, "why": "...", "title_shown": true, "best_start": 4, "best_end": 27}')
     r = _run(home, prompt, models, http, schema=RATE_SCHEMA, timeout=180,
              media=[{"inline_data": {"mime_type": "video/mp4", "data": data}}], parse=dict)[0]

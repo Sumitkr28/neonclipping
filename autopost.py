@@ -399,7 +399,7 @@ def _plain(s: str) -> str:
     return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
 
 
-YT_CUT = (15, 30)  # seconds a YouTube cut may last (Gemini aims for 20-25)
+YT_CUT = (25, 40)  # seconds a YouTube cut may last (Gemini aims for 30-40: user, 3 Dec)
 
 
 def media_seconds(path: Path) -> float:
@@ -1149,6 +1149,9 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
     if not words and not duration:  # no captions but a length: Gemini can still watch it (26 Nov)
         return None
     english = not words or lang.split("-")[0] in ("en", "")  # no captions: nothing to translate, local finder fallback
+    if not english and config.get("english_only"):  # user (3 Dec): the new gaming channel is English only
+        raise RuntimeError(f"Not added: this video is in '{lang}', and the gaming channel is English only. "
+                           "Send English streamer videos (IShowSpeed, Kai Cenat, CaseOh...).")
     m, models = config["make"], config["gemini_models"]
     want = m["count"] + (SPARE_MOMENTS if config.get("rate_clips") else 0)  # spares replace boring clips
     long = duration > WATCH_ALL_MAX
