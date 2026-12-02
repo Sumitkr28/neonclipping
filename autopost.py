@@ -2359,10 +2359,21 @@ def myth_target(state: dict, config: dict, now: datetime):
     return None
 
 
+def myth_thumb_prompt(title: str) -> str:
+    """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec)."""
+    question = (title.split("?")[0] + "?") if "?" in title else title.split("!")[0]
+    story = re.sub(r"#\S+", "", title.split("?")[-1] if "?" in title else title).strip(" 😱🏹🚩🤯🔥")
+    return ("Vertical 9:16 YouTube Shorts thumbnail for a Hindi Hindu-mythology story. Cinematic, photorealistic "
+            f"devotional art with a divine glow: a dramatic close-up of the deity of this story ({story}), true to "
+            "traditional iconography, reverent. Big bold yellow Hindi text with a thick black outline across the top, "
+            f"spelled exactly: '{question.strip()}'. High contrast and eye-catching. No other text.")
+
+
 def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, studio=None, gem=autopost_gemini,
-                     yt=autopost_youtube) -> None:
-    """The uploaded mythology Short gets YouTube Studio's Gemini thumbnail (best design, picked by Gemini, used
-    as it is: user's choice). 3 tries, then it keeps YouTube's own frame."""
+                     yt=autopost_youtube, app=None) -> None:
+    """The uploaded mythology Short gets a thumbnail: with mythology.thumb "gemini_app" (user, 2 Dec) the user's
+    Gemini app draws a hook thumbnail with the question; else YouTube Studio's Gemini design (best one, picked by
+    Gemini). 3 tries, then it keeps YouTube's own frame."""
     from PIL import Image
     for day, rec in (state.get("myth") or {}).items():
         if rec.get("status") != "uploaded" or rec.get("thumb") or rec.get("thumb_tries", 0) >= 3:
@@ -2370,6 +2381,18 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
         rec["thumb_tries"] = rec.get("thumb_tries", 0) + 1
         studio = studio or __import__("autopost_studio")
         try:
+            if (config.get("mythology") or {}).get("thumb") == "gemini_app":
+                app = app or __import__("autopost_myth")
+                out = data / "studio_thumbs" / f"myth_{rec['video_id']}.jpg"
+                img = app.gemini_image(myth_thumb_prompt(rec.get("title", "")), data / "studio_thumbs" / f"myth_{rec['video_id']}.png")
+                Image.open(img).convert("RGB").save(out, "JPEG", quality=92)
+                yt.set_thumbnail(home / "mythology", rec["video_id"], out)
+                rec["thumb"] = True
+                img.unlink(missing_ok=True)
+                out.unlink(missing_ok=True)
+                log(f"Mythology hook thumbnail set for {day} (Gemini app)")
+                save_state(state, home)
+                return
             designs = studio.gemini_designs(rec["video_id"], data / "studio_thumbs")
             best = 0
             if len(designs) > 1:

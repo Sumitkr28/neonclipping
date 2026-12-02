@@ -178,3 +178,27 @@ class MythDescription(unittest.TestCase):
                                      "Arjuna and Ganga story\nMahabharata war\n#arjuna #ganga\n\n🔱 Hindu Mythology\n🕉️ Sanatan Dharma"))
         self.assertIn("Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏", d)
         self.assertTrue(d.endswith("#sanatandharma #sanatan #jaishreeram #ramayan"))
+
+
+class MythHookThumbnail(unittest.TestCase):
+    """User (2 Dec): the mythology thumbnail is a hook: the story's question in big Hindi text, drawn by the Gemini app."""
+
+    def test_prompt_and_upload(self):
+        from PIL import Image
+        p = autopost.myth_thumb_prompt("गणेश जी की तीन पत्नियां कौन थीं? 😱 Lord Ganesha #ganesha")
+        self.assertIn("'गणेश जी की तीन पत्नियां कौन थीं?'", p)
+        self.assertIn("Lord Ganesha", p)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            drawn, set_ = [], []
+
+            def draw(prompt, out):
+                out.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (768, 1376)).save(out); drawn.append(prompt)
+                return out
+            state = {"myth": {"2026-12-03": {"status": "uploaded", "video_id": "V1", "title": "कौन थीं? Lord X"}}}
+            autopost._myth_thumb_step(state, {"mythology": {"thumb": "gemini_app"}}, d, d, lambda m: None,
+                                      studio=types.SimpleNamespace(close_chrome=lambda: None),
+                                      yt=types.SimpleNamespace(set_thumbnail=lambda home, vid, img: set_.append((vid, img.suffix))),
+                                      app=types.SimpleNamespace(gemini_image=draw))
+            self.assertEqual((len(drawn), set_), (1, [("V1", ".jpg")]))
+            self.assertTrue(state["myth"]["2026-12-03"]["thumb"])

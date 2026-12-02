@@ -106,6 +106,9 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Bhishma, Karna...) that most viewers have NOT heard and will want to share: a shocking twist, a secret, a "
         "curse, an unusual boon. Tell it faithfully to the scriptures: no invented events, no disputed or "
         "controversial claims.",
+        # user (2 Dec, YouTube Studio's analysis): the channel's hits were lesser-known Puranic secrets like these
+        "This channel's viewers love lesser-known Puranic secrets told as a mystery, like its best videos "
+        "'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं?' and 'बलराम जी की पत्नी लाखों साल पुरानी कैसे थी?'. Pick that kind of story.",
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
         f"Exactly {SCENES} scenes: the question, the build-up, the peak and the answer, told as one continuous story.",
@@ -124,8 +127,10 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "each deity looks the same in every clip. It is added to every clip prompt.",
         "- scenes[].video: English prompt for a 10-second vertical clip: setting, fast action, dynamic camera "
         "movement, lighting, mood. Name the characters (their look comes from 'characters'). No blood or gore.",
-        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 12-16 words, "
-        "punchy, spoken FAST and excited in about 8 seconds (Gemini speaks it inside the clip).",
+        # user (2 Dec): Studio found "almost no spoken narration": 12-16 fast words did not fit an 8-second clip
+        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 8-11 words, "
+        "short enough to be spoken completely and clearly at a natural, gripping pace in about 6 seconds "
+        "(Gemini speaks it inside the 8-second clip, so every word must fit).",
         "Reply with JSON only."])
 
 
@@ -177,8 +182,8 @@ def clip_prompt(story: dict, scene: dict) -> str:
     line = scene["narration"]
     # the video model subtitles spoken lines on its own: "no subtitles" first, right after the line, and in the style
     return (f"No subtitles.\n{scene['video']}\nCharacters: {story['characters']}\n"
-            f"Audio: an off-screen voiceover, a deep, energetic male Hindi narrator, speaks this line clearly and "
-            f"quickly, finishing within 8 seconds, over epic devotional background music: \"{line}\" (no subtitles)\n"
+            f"Audio: from the very first second, a deep, gripping male Hindi narrator (voice-over) says every word of "
+            f"this line clearly and completely, over soft devotional background music: \"{line}\" (no subtitles)\n"
             f"On-screen text: none. No captions, subtitles, titles or any other text or letters on screen.\n{CLIP_STYLE}")
 
 
