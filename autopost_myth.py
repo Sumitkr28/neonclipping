@@ -50,7 +50,8 @@ STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description"
 # user's choice (2026-11-24): Gemini makes the voice and the captions INSIDE the clip; nothing is edited later
 CLIP_STYLE = ("Vertical 9:16 portrait video, fast-paced and energetic for YouTube Shorts: quick dynamic camera moves "
               "(fast push-ins, whip pans, orbiting shots), constant motion, no slow or static moments. Cinematic, epic, "
-              "devotional Indian mythology art style, rich colours, divine glow. No blood or gore, no watermark.")
+              "devotional Indian mythology art style, rich colours, divine glow. No blood or gore, no watermark. "
+              "No subtitles, no captions, no text or letters anywhere on screen.")
 
 
 class MythError(Exception):
@@ -172,9 +173,10 @@ def write_story(home: Path, models: list[str], recent: list[str], http=None, pas
 def clip_prompt(story: dict, scene: dict) -> str:
     """The whole scene for Gemini, voice included (user: nothing is edited after Gemini; no captions, 30 Nov)."""
     line = scene["narration"]
-    return (f"{scene['video']}\nCharacters: {story['characters']}\n"
-            f"Audio: a deep, energetic male Hindi narrator speaks this line clearly and quickly, finishing within "
-            f"8 seconds, over epic devotional background music: \"{line}\"\n"
+    # the video model subtitles spoken lines on its own: "no subtitles" first, right after the line, and in the style
+    return (f"No subtitles.\n{scene['video']}\nCharacters: {story['characters']}\n"
+            f"Audio: an off-screen voiceover, a deep, energetic male Hindi narrator, speaks this line clearly and "
+            f"quickly, finishing within 8 seconds, over epic devotional background music: \"{line}\" (no subtitles)\n"
             f"On-screen text: none. No captions, subtitles, titles or any other text or letters on screen.\n{CLIP_STYLE}")
 
 

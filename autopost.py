@@ -2081,10 +2081,18 @@ def _run_instagram_prepare(state, config, clips, now, ig, home, data, log, yt_do
         c = _post_clip(cid, post)
         if (config.get("covers") == "gemini_app" and not (post.get("youtube") or {}).get("video_id")
                 and not (data / f"{cid}-cover.jpg").exists()):
+            tried, far = state.setdefault("ig_cover_tried", {}), slot - now > timedelta(hours=3)
+            if far and cid in tried and now - _parse(tried[cid]) < timedelta(minutes=30):
+                return  # user (2 Dec): the Reel waits for its cover; drawn again every 30 min until 3 h before
             try:  # an Instagram-only clip has no YouTube thumbnail to copy: the Gemini app draws its cover too
                 _app_cover(state, cid, post.get("title", ""), data, app)
                 __import__("autopost_studio").close_chrome()
             except Exception as e:
+                tried[cid] = _iso(now)
+                if far:
+                    log(f"Instagram cover for {cid} not drawn, trying again in 30 min: {e!r}")
+                    save_state(state, home)
+                    return
                 log(f"Instagram cover for {cid} not drawn, default frame: {e!r}")
         cover = _instagram_cover(cid, post, config, fb, home, data, log, text=_cover_text(state, cid, post))
         try:
