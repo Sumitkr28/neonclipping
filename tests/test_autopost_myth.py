@@ -18,10 +18,10 @@ HINDI = "कैलाश पर्वत पर भगवान शिव गह
 
 
 def story_answer(**over):
-    a = {"episode": "Ganesha circles his parents", "title": "गणेश जी ने कैसे जीत लिया ब्रह्मांड? 😱 Lord Ganesha",
-         "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts"],
+    a = {"episode": "Ganesha circles his parents", "title": "जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍",
+         "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts", "#mahabharata"],
          "characters": "Ganesha: elephant head, golden skin, red dhoti.",
-         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI + ("?" if n == 0 else "")} for n in range(M.SCENES)]}
+         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI} for n in range(M.SCENES)]}
     a.update(over)
     return a
 
@@ -55,10 +55,9 @@ class StoryTest(Temp):
         s = M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())))
         self.assertEqual(len(s["scenes"]), M.SCENES)
         self.assertTrue(all(M.DEVANAGARI.search(x["narration"]) for x in s["scenes"]))
-        self.assertEqual(s["tags"][:3], ["#ganesha", "#bhakti", "#shorts"])
-        self.assertGreaterEqual(len(s["tags"]), 5)
+        self.assertEqual(s["tags"], ["#ganesha", "#bhakti", "#mahabharat"])  # no filler, spelled right (Studio, 3 Dec)
         self.assertIn("Ganesha: elephant head", M.clip_prompt(s, s["scenes"][0]))  # same look in every clip
-        self.assertTrue(M.hook_of(s["title"]).startswith("गणेश जी"))
+        self.assertTrue(M.hook_of(s["title"]).startswith("जब गणेश जी"))
 
     def test_bad_stories_fall_through_to_the_next_model(self):
         bad = [story_answer(scenes=story_answer()["scenes"][:2]),
@@ -259,17 +258,20 @@ class NoCaptions(unittest.TestCase):
         self.assertNotIn("bold white captions", p)
 
 
-class QuestionFirst(unittest.TestCase):
-    """User (30 Nov): ~40 s, the title is a question and the narrator asks it first; no captions."""
+class LikeTheHits(unittest.TestCase):
+    """Studio (3 Dec): the hits were ~50-60 s scenes titled 'जब ...!', with a character speaking; questions flopped."""
 
-    def test_a_story_without_the_question_is_refused(self):
-        self.assertEqual(M.SCENES, 4)
-        M.parse_story(story_answer())
+    def test_question_titles_are_refused_and_a_character_can_speak(self):
+        self.assertEqual(M.SCENES, 6)  # ~60 s (user, 3 Dec)
         with self.assertRaises(ValueError):
-            M.parse_story(story_answer(title="जब गणेश जी ने जीत लिया ब्रह्मांड! 😱 Lord Ganesha"))
-        no_q = story_answer(); no_q["scenes"][0]["narration"] = HINDI
-        with self.assertRaises(ValueError):
-            M.parse_story(no_q)
+            M.parse_story(story_answer(title="गणेश जी ने कैसे जीत लिया ब्रह्मांड? 😱 Lord Ganesha"))
+        a = story_answer(); a["scenes"][1]["speaker"] = "Surasa"
+        s = M.parse_story(a)
+        self.assertIn("Surasa speaks this line in their own powerful voice", M.clip_prompt(s, s["scenes"][1]))
+        self.assertIn("narrator", M.clip_prompt(s, s["scenes"][0]))
+
+    def test_the_hero_is_one_of_the_channels_big_four(self):
+        self.assertEqual(M.next_hero(["जब हनुमान जी ने...", "जब श्रीराम ने...", "जब महादेव ने..."]), "Krishna")
 
 
 class NewStories(unittest.TestCase):
@@ -291,7 +293,7 @@ class NewStoriesWrite(Temp):
     def test_a_story_repeating_an_old_title_is_refused(self):
         with self.assertRaises(G.GeminiError):
             M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())),
-                          past_titles=["गणेश जी ने कैसे जीत लिया ब्रह्मांड? Lord Ganesha"])
+                          past_titles=["जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍"])
 
 
 class StudioIdeas(Temp):
@@ -304,3 +306,16 @@ class StudioIdeas(Temp):
         self.assertIn("Tell THIS story", prompt)
         self.assertIn("baby Hanuman mistook the Sun", prompt)
         self.assertNotIn("The MAIN character of this episode is", prompt)
+
+
+class SilentTailsAreCut(unittest.TestCase):
+    """Studio (3 Dec): music after the last word made viewers swipe; a clip ends PAD after its last word."""
+
+    def test_cut(self):
+        from unittest import mock
+        with mock.patch.object(M, "speech_end", return_value=6.0):
+            self.assertEqual(M._cut(Path("c.mp4"), 10.0), 6.0 + M.PAD)
+        with mock.patch.object(M, "speech_end", return_value=None):  # no speech found: the whole clip
+            self.assertEqual(M._cut(Path("c.mp4"), 10.0), 10.0)
+        with mock.patch.object(M, "speech_end", return_value=1.0):  # a stray sound, not a line: keep it all
+            self.assertEqual(M._cut(Path("c.mp4"), 10.0), 10.0)

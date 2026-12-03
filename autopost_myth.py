@@ -21,7 +21,7 @@ import autopost_gemini as G
 import autopost_studio
 import encoders
 
-SCENES = 4  # ~40 s (user, 30 Nov: 31-second Shorts lost viewers; 40 s for now)
+SCENES = 6  # ~60 s (user, 3 Dec; Studio: every mythology Short over 1,000 views was 51-61 s, no 31-41 s one took off)
 TITLE_MAX = 70  # asked for ~60
 RECENT = 80  # past episodes shown to Gemini
 PAD = 0.5  # seconds of picture after each narration line
@@ -46,7 +46,7 @@ STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description"
                                "hashtags": {"type": "ARRAY", "items": _S},
                                "scenes": {"type": "ARRAY", "items": {
                                    "type": "OBJECT", "required": ["video", "narration"],
-                                   "properties": {"video": _S, "narration": _S}}}}}
+                                   "properties": {"video": _S, "narration": _S, "speaker": _S}}}}}
 # user's choice (2026-11-24): Gemini makes the voice and the captions INSIDE the clip; nothing is edited later
 CLIP_STYLE = ("Vertical 9:16 portrait video, fast-paced and energetic for YouTube Shorts: quick dynamic camera moves "
               "(fast push-ins, whip pans, orbiting shots), constant motion, no slow or static moments. Cinematic, epic, "
@@ -71,6 +71,9 @@ HEROES = {"Shiva": ("shiva", "shiv", "mahadev", "शिव", "महादेव
           "Shani": ("shani", "शनि"), "Sita": ("sita", "सीता"), "Karna": ("karna", "कर्ण"), "Bhishma": ("bhishma", "भीष्म"),
           "Arjuna": ("arjun", "अर्जुन"), "Draupadi": ("draupadi", "द्रौपदी"), "Bhima": ("bhima", "भीम"),
           "Indra": ("indra", "इंद्र"), "Kali": ("kali", "काली")}
+HEROES["Rama"] += ("श्रीराम",)
+# Studio (3 Dec): Hanuman (~1,180 views a Short), Rama, Shiva and Krishna carry the channel; side characters flopped
+FOCUS = ("Hanuman", "Rama", "Shiva", "Krishna")
 
 
 def next_hero(past: list[str]) -> str:
@@ -80,7 +83,7 @@ def next_hero(past: list[str]) -> str:
             if any(a in f" {text.lower()} " for a in HEROES[hero]):
                 return n
         return len(past) + 1
-    return max(HEROES, key=last_seen)
+    return max(FOCUS, key=last_seen)
 
 
 def _norm(title: str) -> str:
@@ -96,42 +99,54 @@ def too_close(title: str, past: list[str]) -> bool:
 
 def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str = "") -> str:
     return "\n".join([
-        "You write one ~40-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        "You write one ~60-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
         *([f"Tell THIS story (YouTube Studio suggested it for this channel's viewers): {idea}"] if idea else []),
         *([f"The MAIN character of this episode is {hero}: pick a story centred on {hero}."] if hero else []),
         *(["These stories are already on the channel; never retell any of them, pick a different story: "
            + " | ".join(t[:70] for t in past_titles[:300])] if past_titles else []),
-        "Pick ONE short, authentic but SURPRISING episode or little-known fact from the Puranas, the Ramayana or the "
-        "Mahabharata (about Shiva, Parvati, Krishna, Rama, Hanuman, Ganesha, Kartikeya, Durga, Vishnu, Narada, Arjuna, "
-        "Bhishma, Karna...) that most viewers have NOT heard and will want to share: a shocking twist, a secret, a "
-        "curse, an unusual boon. Tell it faithfully to the scriptures: no invented events, no disputed or "
-        "controversial claims.",
-        # user (2 Dec, YouTube Studio's analysis): the channel's hits were lesser-known Puranic secrets like these
-        "This channel's viewers love lesser-known Puranic secrets told as a mystery, like its best videos "
-        "'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं?' and 'बलराम जी की पत्नी लाखों साल पुरानी कैसे थी?'. Pick that kind of story.",
+        "Pick ONE authentic, dramatic episode from the Ramayana, the Mahabharata or the Puranas with a clear danger "
+        "or clash and a miraculous turning point. Tell it faithfully to the scriptures: no invented events, no "
+        "disputed or controversial claims.",
+        # Studio (3 Dec): the channel's best Short (6,600 views, 80% watched) is a scene, not a narrated summary
+        "Tell it like this channel's best Short 'जब समुद्र के बीच हनुमान जी की मुलाकात सुरसा से हुई!': Hanuman is "
+        "already flying over the sea when Surasa rises from the water and blocks him ('आज तुम मेरे भोजन बनोगे!'), "
+        "she grows huge, he grows bigger, then shrinks, enters her mouth and comes out, and she blesses him.",
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
-        f"Exactly {SCENES} scenes: the question, the build-up, the peak and the answer, told as one continuous story.",
-        "The first narration line ASKS the title's question out loud (it hooks the viewer in the first 2 seconds); "
-        "the last scene answers it. No pauses: every scene is narrated.",
+        f"Exactly {SCENES} scenes, one continuous story: 1) the viewer is INSIDE the danger from the first second "
+        "(no question, no 'क्या आप जानते हैं', no spoiler); 2) it gets worse or a first attempt fails; 3) the danger "
+        "peaks; 4) the miraculous turning point; 5) the hero's victory or blessing; 6) the ending: the story's "
+        "lesson in one line, then a devotional line asking viewers to comment, e.g. 'कमेंट में जय बजरंगबली लिखें!', "
+        "'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
+        "Exactly one scene (the 2nd or the 3rd) is a character speaking in their own voice: a threat, challenge, "
+        "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
+        "Every scene shows a big visual change: a transformation, a giant form, a flight, a clash, divine light.",
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
-        f"- title: a curiosity QUESTION in Hindi (Devanagari) ending with '?', max 60 characters, then one emoji and a "
-        "short English part, in this style: 'गणेश जी की तीन पत्नियां कौन थीं? 😱 Lord Ganesha' or "
-        "'इस राक्षस ने भगवान विष्णु को क्यों खाया? 😱 Shaligram Mystery'. True to the story.",
+        "- title: the story's dramatic moment as a Hindi (Devanagari) STATEMENT starting with 'जब' and ending with "
+        "'!', max 55 characters, then exactly one fitting emoji and nothing else (no question, no English, no "
+        "hashtags), in this style: 'जब समुद्र के बीच हनुमान जी की मुलाकात सुरसा से हुई! 🐍' or "
+        "'जब महादेव ने त्रिशूल से अंधकासुर का अंत किया! 🔱'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
         "question; separate the lines with \\n. No hashtags here.",
-        "- hashtags: 5-8 hashtags, e.g. #mahadev #hindumythology #sanatandharma #bhakti #shorts.",
+        "- hashtags: 3-4 correctly spelled hashtags: the hero (#hanuman, #shriram, #mahadev, #shiv, #krishna), the "
+        "epic (#ramayan, #mahabharat - never #mahabharata - or #purana) and one of #jaishreeram, #sanatandharma, "
+        "#bhakti. No #ai, #viral, #shorts or other filler.",
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",
-        "- scenes[].video: English prompt for a 10-second vertical clip: setting, fast action, dynamic camera "
-        "movement, lighting, mood. Name the characters (their look comes from 'characters'). No blood or gore.",
-        # user (2 Dec): Studio found "almost no spoken narration": 12-16 fast words did not fit an 8-second clip
-        "- scenes[].narration: Hindi narration for that scene in Devanagari, simple spoken Hindi, 8-11 words, "
-        "short enough to be spoken completely and clearly at a natural, gripping pace in about 6 seconds "
-        "(Gemini speaks it inside the 8-second clip, so every word must fit).",
+        "- scenes[].video: English prompt for an 8-second vertical clip: setting, the big visual change, fast "
+        "action, dynamic camera movement, lighting, mood, sound effects (wind, waves, thunder, impacts). Name the "
+        "characters (their look comes from 'characters'). No blood or gore.",
+        "- scenes[].speaker: 'narrator', or the name of the character who speaks this scene's line.",
+        # Studio (3 Dec): 8-11 words left 4-9 s of music-only silence; the hits spoke ~2 words a second throughout
+        "- scenes[].narration: the Hindi line for that scene in Devanagari, simple spoken Hindi, 12-15 words, "
+        "spoken at a natural, gripping pace (about 2 words a second) that fills the whole 8-second clip with no "
+        "silence.",
         "Reply with JSON only."])
+
+
+FILLER = {"#ai", "#viral", "#shorts", "#trending", "#new", "#fyp", "#foryou", "#viralnow", "#aivideo", "#aishorts"}
 
 
 def _tag(t: str) -> str:
@@ -144,20 +159,21 @@ def parse_story(answer: dict, recent=()) -> dict:
     scenes = answer.get("scenes") or []
     if len(scenes) != SCENES:
         raise ValueError(f"{len(scenes)} scenes, not {SCENES}")
-    scenes = [{"video": str(s.get("video") or "").strip(), "narration": str(s.get("narration") or "").strip()}
-              for s in scenes]
+    scenes = [{"video": str(s.get("video") or "").strip(), "narration": str(s.get("narration") or "").strip(),
+               "speaker": str(s.get("speaker") or "").strip() or "narrator"} for s in scenes]
     if not all(s["video"] and DEVANAGARI.search(s["narration"]) for s in scenes):
         raise ValueError("a scene lacks a video prompt or a Hindi narration line")
     title, episode = str(answer.get("title") or "").strip(), str(answer.get("episode") or "").strip()
     if not DEVANAGARI.search(title) or len(title) > TITLE_MAX:
         raise ValueError("title is not Hindi or is too long")
-    if "?" not in title or "?" not in scenes[0]["narration"]:  # user (30 Nov): open with the question, title and voice
-        raise ValueError("the title or the first line is not a question")
+    if "?" in title:  # Studio (3 Dec): question titles gave the twist away; the hits state the moment ("जब ...!")
+        raise ValueError("the title is a question")
     if not episode or episode.casefold() in {r.casefold() for r in recent}:
         raise ValueError("episode missing or already used")
-    tags = list(dict.fromkeys(filter(None, map(_tag, answer.get("hashtags") or []))))[:8]
-    for t in ("#hindumythology", "#sanatandharma", "#shorts"):
-        if len(tags) < 5 and t not in tags:
+    tags = [t.replace("#mahabharata", "#mahabharat") for t in filter(None, map(_tag, answer.get("hashtags") or []))]
+    tags = [t for t in dict.fromkeys(tags) if t.lower() not in FILLER][:4]  # Studio (3 Dec): 3-4 focused, no filler
+    for t in ("#sanatandharma", "#bhakti"):
+        if len(tags) < 3 and t not in tags:
             tags.append(t)
     return {"episode": episode, "title": title, "description": str(answer.get("description") or "").strip(),
             "tags": tags, "characters": str(answer.get("characters") or "").strip(), "scenes": scenes}
@@ -179,12 +195,35 @@ def write_story(home: Path, models: list[str], recent: list[str], http=None, pas
 
 def clip_prompt(story: dict, scene: dict) -> str:
     """The whole scene for Gemini, voice included (user: nothing is edited after Gemini; no captions, 30 Nov)."""
-    line = scene["narration"]
+    line, who = scene["narration"], scene.get("speaker") or "narrator"
+    # Studio (3 Dec): the voice sounded like a flat newsreader; a bell or conch at the start, a flute bed under it
+    voice = ("a deep, emotional, dramatic male Hindi narrator (voice-over), full of awe and devotion, says every word "
+             "of this line clearly and completely, filling the whole clip without pauses" if who.lower() == "narrator" else
+             f"{who} speaks this line in their own powerful voice, on screen, every word clear and complete")
     # the video model subtitles spoken lines on its own: "no subtitles" first, right after the line, and in the style
     return (f"No subtitles.\n{scene['video']}\nCharacters: {story['characters']}\n"
-            f"Audio: from the very first second, a deep, gripping male Hindi narrator (voice-over) says every word of "
-            f"this line clearly and completely, over soft devotional background music: \"{line}\" (no subtitles)\n"
+            f"Audio: {'a temple bell and a conch (shankh) ring in the first second; ' if (story.get('scenes') or [None])[0] is scene else ''}"
+            f"from the very first second, {voice}, over a soft bansuri flute and tanpura bed and the scene's sound "
+            f"effects: \"{line}\" (no subtitles)\n"
             f"On-screen text: none. No captions, subtitles, titles or any other text or letters on screen.\n{CLIP_STYLE}")
+
+
+def speech_end(clip: Path) -> float | None:
+    """Seconds where the last spoken word ends (Silero VAD, shipped with faster-whisper); None: no speech found."""
+    try:
+        from faster_whisper.audio import decode_audio
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        speech = get_speech_timestamps(decode_audio(str(clip), sampling_rate=16000),
+                                       VadOptions(min_silence_duration_ms=400))
+    except Exception:
+        return None
+    return speech[-1]["end"] / 16000 if speech else None
+
+
+def _cut(clip: Path, duration: float) -> float:
+    """Studio (3 Dec): 4-9 s of music after each line made viewers swipe: a clip ends PAD after its last word."""
+    end = speech_end(clip)
+    return min(duration, end + PAD) if end and end + PAD >= 3 else duration
 
 
 def join(run: Path, clips: list[Path]) -> Path:
@@ -195,11 +234,13 @@ def join(run: Path, clips: list[Path]) -> Path:
         inputs += ["-i", str(c.resolve())]
     info = _probe(clips[0])
     w, h = info.get("width") or 720, info.get("height") or 1280
-    chains = [f"[{n}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
-              f"setsar=1,fps=30[v{n}]" for n in range(len(clips))]
-    for n, c in enumerate(clips):  # a silent clip gets silence of its own length, the others keep their sound
-        p = _probe(c)
-        chains.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo[a{n}]" if p["audio"]
+    probes = [_probe(c) for c in clips]
+    cuts = [_cut(c, p["duration"]) if p["audio"] else p["duration"] for c, p in zip(clips, probes)]
+    chains = [f"[{n}:v]trim=end={cuts[n]:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,"
+              f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{n}]" for n in range(len(clips))]
+    for n, p in enumerate(probes):  # a silent clip gets silence of its own length, the others keep their sound
+        chains.append(f"[{n}:a]atrim=end={cuts[n]:.3f},asetpts=PTS-STARTPTS,aresample=48000,"
+                      f"aformat=channel_layouts=stereo[a{n}]" if p["audio"]
                       else f"aevalsrc=0:c=stereo:s=48000:d={p['duration']:.3f}[a{n}]")
     pairs = "".join(f"[v{n}][a{n}]" for n in range(len(clips)))
     maps = ["-map", "[vo]", "-map", "[ao]", "-c:a", "aac", "-b:a", "192k"]

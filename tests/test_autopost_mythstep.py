@@ -148,7 +148,7 @@ class MythTitle(unittest.TestCase):
     def test_title_gets_two_story_hashtags(self):
         tags = ["#bhakti", "#ganesha", "#hindumythology", "#mahadev", "#parashurama", "#shorts"]
         self.assertEqual(autopost.myth_title("गणेश जी का दांत? 😱 Lord Ganesha", tags),
-                         "गणेश जी का दांत? 😱 Lord Ganesha #ganesha #mahadev")
+                         "गणेश जी का दांत? 😱 Lord Ganesha #ganesha #mahadev #parashurama")
         self.assertLessEqual(len(autopost.myth_title("x" * 99, tags)), 100)
 
 
@@ -202,3 +202,14 @@ class MythHookThumbnail(unittest.TestCase):
                                       app=types.SimpleNamespace(gemini_image=draw))
             self.assertEqual((len(drawn), set_), (1, [("V1", ".jpg")]))
             self.assertTrue(state["myth"]["2026-12-03"]["thumb"])
+
+
+class EveryOtherDay(unittest.TestCase):
+    """User (3 Dec): a mythology Short daily up to 5 Dec, then every other day."""
+
+    def test_days(self):
+        from datetime import date
+        m = {"every_days": 2, "every_from": "2026-12-05"}
+        days = [d for d in range(3, 11) if autopost.myth_day(m, date(2026, 12, d))]
+        self.assertEqual(days, [3, 4, 5, 7, 9])
+        self.assertTrue(autopost.myth_day({}, date(2026, 12, 6)))  # not set: daily

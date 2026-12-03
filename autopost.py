@@ -2353,12 +2353,21 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
     log(f"Mythology Short for {day}: being made")
 
 
+def myth_day(m: dict, d) -> bool:
+    """User (3 Dec): daily up to 5 Dec, then every other day: {"every_days": 2, "every_from": "2026-12-05"}."""
+    every, start = m.get("every_days") or 1, m.get("every_from")
+    return every <= 1 or not start or d < date.fromisoformat(start) or (d - date.fromisoformat(start)).days % every == 0
+
+
 def myth_target(state: dict, config: dict, now: datetime):
     """The first day (today, tomorrow) whose mythology Short is not uploaded yet and can still go out on time.
     Once today's exists this is tomorrow, so a Short is always ready a day ahead (user's choice)."""
-    h, mi = (int(x) for x in (config.get("mythology") or {}).get("time_ist", "19:00").split(":"))
+    m = config.get("mythology") or {}
+    h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
     today = now.astimezone(IST).date()
     for d in (today, today + timedelta(days=1)):
+        if not myth_day(m, d):
+            continue
         pub = datetime(d.year, d.month, d.day, h, mi, tzinfo=IST)
         if pub - now >= timedelta(minutes=30) and ((state.get("myth") or {}).get(d.isoformat()) or {}).get("status") != "uploaded":
             return d
@@ -2427,7 +2436,7 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
 GENERIC_MYTH_TAGS = {"shorts", "hindumythology", "sanatandharma", "bhakti", "mythology", "hindu", "viral", "trending"}
 
 
-def myth_title(title: str, tags: list[str], n: int = 2) -> str:
+def myth_title(title: str, tags: list[str], n: int = 3) -> str:
     """The title plus its first `n` story-specific hashtags (user: e.g. '#ganesha #mahadev'), max 100 chars."""
     picks = [t.lstrip("#") for t in tags if t.lstrip("#").lower() not in GENERIC_MYTH_TAGS][:n]
     out = title.strip()
@@ -2451,8 +2460,8 @@ def _limit_reset(error: str, now: datetime) -> datetime | None:
 
 MYTH_FOOTER = ("🔱 Hindu Mythology\n🕉️ Sanatan Dharma\n📖 Ramayana & Mahabharata\n✨ Divine Stories & Facts\n🎬 AI Cinematic Shorts\n\n"
                "Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏\n\n"
-               "#shortvideo #hindu #ytshorts #youtubeshorts #mythology #krishna #new #viral #viralnow #trending #aishorts "
-               "#krishnastatus #shiv #sanatandharma #sanatan #jaishreeram #ramayan")
+               "#hindu #ytshorts #youtubeshorts #mythology #krishna #krishnastatus #shiv #sanatandharma #sanatan "
+               "#jaishreeram #ramayan")  # 11 + at most 4 story tags: YouTube ignores all hashtags past 15
 
 
 def myth_description(title: str, story: str, tags: list[str]) -> str:
