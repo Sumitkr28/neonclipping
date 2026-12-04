@@ -78,6 +78,8 @@ async function queue(env, now) {
   const out = ["▶️ YouTube", ...(yt.length ? yt.map((s) => `${ist(s.publish_at)} - ${name(s)}`) : ["none scheduled"]),
     "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${name(s)}`) : ["none planned"]),
     ...bad.map((s) => `invalid time - ${name(s)}`)];
+  const myth = (snap.myth_scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
+  if (myth.length) out.push("", "🕉 Mythology", ...myth.map((s) => `${ist(s.publish_at)} - ${s.title}`));
   return out.join("\n");
 }
 

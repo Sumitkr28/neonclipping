@@ -200,7 +200,8 @@ class Payload(Base):
                                          "clip": "c1", "title": "T"}])
         s = p["snapshot"]
         self.assertEqual(set(s), {"last_run", "paused", "youtube", "instagram", "gemini", "jobs",
-                                  "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks", "doing"})
+                                  "scheduled", "fb_scheduled", "facebook", "posts", "campaigns", "disks", "doing",
+                                  "myth_scheduled"})
         self.assertEqual(set(s["youtube"]), {"connected", "paused_reason", "backlog_until", "error"})
         self.assertEqual(set(s["instagram"]), {"connected", "error"})
         self.assertEqual(s["youtube"]["backlog_until"], FUTURE)
@@ -715,6 +716,15 @@ class FinalFixes(Base):
                                                               "uploaded_at": PAST})
         snap = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])["snapshot"]
         self.assertEqual({j["job"] for j in snap["jobs"]}, {"recent", "waiting_old", "unapproved_old"})
+
+    def test_snapshot_queue_skips_deleted_and_lists_generated_and_mythology(self):  # user, 5 Dec
+        self.state["posts"]["a"] = post(youtube={"video_id": "va", "publish_at": FUTURE, "deleted": PAST})
+        self.state["generated"] = {"vg": {"title": "AI", "publish_at": FUTURE}}
+        self.state["myth"] = {"2026-11-23": {"status": "uploaded", "video_id": "vm", "title": "Om", "publish_at": FUTURE},
+                              "2026-11-24": {"status": "failed"}}
+        snap = autopost.build_sync_payload(self.state, self.config, self.home, self.data, NOW, [])["snapshot"]
+        self.assertEqual([s["video_id"] for s in snap["scheduled"]], ["vg"])
+        self.assertEqual([s["video_id"] for s in snap["myth_scheduled"]], ["vm"])
 
     # C2: the laptop refuses ids it does not know
     def test_skip_refuses_unknown_ids(self):

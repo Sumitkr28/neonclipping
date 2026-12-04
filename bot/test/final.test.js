@@ -143,6 +143,8 @@ test("test_queue_and_clips_show_short_ids", async () => {
   const q = await dispatch(e, "queue", "", NOW);
   assert.match(q, /Alpha \[a1b2c3d4\]/); assert.match(q, /Gamma \[cccc0000\]/);
   assert.match(await COMMANDS.clips(e, "job1", NOW), /waiting - Beta \[a1b2c3d4\]/);
+  await put(e, "snapshot", { scheduled: [], myth_scheduled: [{ day: "d", title: "Om", video_id: "m", publish_at: FUT }] });
+  assert.match(await dispatch(e, "queue", "", NOW), /🕉 Mythology\n.* - Om/);
 });
 
 test("test_pairing_reply_does_not_depend_on_a_fresh_kv_read", async () => {

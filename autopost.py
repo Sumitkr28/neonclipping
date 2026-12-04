@@ -2252,7 +2252,7 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
             fb_scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": fbk["video_id"],
                                  "publish_at": fbk["publish_at"]})
         if yt.get("publish_at") and _parse(yt["publish_at"]) > now and not yt.get("unscheduled") \
-                and cid not in state["skipped"]:
+                and not yt.get("deleted") and cid not in state["skipped"]:
             scheduled.append({"clip": cid, "title": p.get("title", ""), "video_id": yt["video_id"],
                               "publish_at": yt["publish_at"]})
             if not yt.get("held"):  # a held Short is private: it is no backlog
@@ -2286,6 +2286,14 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
     for jid in state["jobs"]:
         waiting += sum(1 for c in job_clips(jid, data) if c.ai and c.id not in state.get("titles", {})
                        and c.id not in state["posts"] and c.id not in state["skipped"])
+    # user (5 Dec): /queue also lists hand-made uploads (e.g. the AI GTA Short) and the mythology Shorts. Mythology has
+    # its own list: /pause holds only `scheduled`, with the gaming channel's login
+    scheduled += [{"clip": f"gen-{vid}", "title": g.get("title", ""), "video_id": vid, "publish_at": g["publish_at"]}
+                  for vid, g in (state.get("generated") or {}).items()
+                  if g.get("publish_at") and _parse(g["publish_at"]) > now]
+    myth_scheduled = [{"day": d, "title": r.get("title", ""), "video_id": r["video_id"], "publish_at": r["publish_at"]}
+                      for d, r in sorted((state.get("myth") or {}).items())
+                      if r.get("status") == "uploaded" and r.get("publish_at") and _parse(r["publish_at"]) > now]
     snapshot = {
         "last_run": state.get("last_run"), "paused": bool(state.get("bot_paused")),
         "youtube": {"connected": (home / "youtube_token.json").exists() and not state.get("yt_status"),
@@ -2297,7 +2305,8 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
         "gemini": {"connected": bool(autopost_gemini.load_key(home)), "waiting": waiting},
         "disks": disk_usage(),
         "jobs": _snapshot_jobs(state, config, data, now), "doing": now_doing(state, home, data, now),
-        "scheduled": scheduled, "fb_scheduled": fb_scheduled, "posts": posts, "campaigns": config.get("campaigns", [])}
+        "scheduled": scheduled, "fb_scheduled": fb_scheduled, "posts": posts, "campaigns": config.get("campaigns", []),
+        "myth_scheduled": myth_scheduled}
     plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
             for slot, e in state.get("ig_prepared", {}).items()]
     acks = _acks(state)
