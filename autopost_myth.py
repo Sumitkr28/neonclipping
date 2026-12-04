@@ -24,7 +24,7 @@ import encoders
 SCENES = 6  # ~60 s (user, 3 Dec; Studio: every mythology Short over 1,000 views was 51-61 s, no 31-41 s one took off)
 TITLE_MAX = 70  # asked for ~60
 RECENT = 80  # past episodes shown to Gemini
-PAD = 0.5  # seconds of picture after each narration line
+PAD = 1.5  # seconds of picture after each narration line (user, 4 Dec: 1-2 s of quiet is fine)
 W, H = 1080, 1920
 HOOK_SECONDS = 2.5
 CLIP_VOLUME = 0.18  # the clip's own sound under the narration
@@ -135,14 +135,15 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",
-        "- scenes[].video: English prompt for an 8-second vertical clip: setting, the big visual change, fast "
+        "- scenes[].video: English prompt for a 10-second vertical clip: setting, the big visual change, fast "
         "action, dynamic camera movement, lighting, mood, sound effects (wind, waves, thunder, impacts). Name the "
         "characters (their look comes from 'characters'). No blood or gore.",
         "- scenes[].speaker: 'narrator', or the name of the character who speaks this scene's line.",
-        # Studio (3 Dec): 8-11 words left 4-9 s of music-only silence; the hits spoke ~2 words a second throughout
-        "- scenes[].narration: the Hindi line for that scene in Devanagari, simple spoken Hindi, 12-15 words, "
-        "spoken at a natural, gripping pace (about 2 words a second) that fills the whole 8-second clip with no "
-        "silence.",
+        # Studio (3 Dec): the hits spoke ~2 words a second throughout. 4 Dec: 12-15 words ended at ~6.5 s of
+        # Gemini's 10 s clips, so the cut Short was 42 s; 17-20 words fill ~8.5 s, + PAD = ~60 s (user: prompt it right)
+        "- scenes[].narration: the Hindi line for that scene in Devanagari, simple spoken Hindi, 17-20 words "
+        "(count them), spoken at a natural, gripping pace (about 2 words a second) that fills at least 8.5 "
+        "seconds of the 10-second clip with no silence.",
         "Reply with JSON only."])
 
 
