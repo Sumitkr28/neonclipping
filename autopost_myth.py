@@ -692,7 +692,12 @@ def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None
         clips = [run / f"scene_{n}.mp4" for n in range(1, len(scenes) + 1)]
         for s, c in zip(scenes, clips):  # Gemini speaks and captions each scene itself (user's choice)
             if not c.exists():
-                video_fn(clip_prompt(story, s), c)
+                try:
+                    video_fn(clip_prompt(story, s), c)
+                except MythError as e:  # 4 Dec: the Gemini page sometimes loads without its Videos tool: one retry
+                    if "Videos" not in str(e):
+                        raise
+                    video_fn(clip_prompt(story, s), c)
         final = join(run, clips)
     except MythError as e:
         if not e.resume and story_file.exists():
