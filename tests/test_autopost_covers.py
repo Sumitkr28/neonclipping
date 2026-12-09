@@ -116,6 +116,18 @@ class StudioOnly(Covers):
         self.assertEqual(self.calls, [("fb", "F1", "c1-cover.jpg"), ("fb", "F1", "c1-cover.jpg")])  # no ("yt", ...)
         self.assertTrue((self.data / "c1-cover.jpg").read_bytes().endswith(b"=B"))
 
+    def test_a_finished_clip_never_gets_its_cover_back(self):
+        # user (9 Dec): the cleaner deleted the cover, the next run copied it back: "Freed 0 MB" every few minutes
+        from unittest import mock
+        self.config["covers"] = "studio"
+        del self.state["posts"]["c1"]["facebook"]
+        self.state["posts"]["c1"]["instagram"] = {"media_id": "M1", "posted_at": "2026-11-23T01:00:00Z"}
+        self.yt.thumbnail_urls = lambda home, ids: {v: f"https://i.ytimg.com/vi/{v}/sardefault.jpg?sqp=new" for v in ids}
+        with mock.patch.object(autopost.urllib.request, "urlopen") as fetch:
+            self.run_covers()
+        self.assertFalse([c for c in fetch.call_args_list if "ytimg" in str(c)])
+        self.assertFalse((self.data / "c1-cover.jpg").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2002,6 +2002,8 @@ def _sync_youtube_thumbnails(state: dict, now: datetime, yt, home: Path, data: P
     Reel (and an Instagram Reel not prepared yet) gets the same image. One videos.list call (1 quota unit)."""
     live = {cid: p for cid, p in state["posts"].items()
             if (p.get("youtube") or {}).get("video_id") and cid not in state["skipped"]
+            # user (9 Dec): auto_clean deleted a finished clip's cover, this copied it back: "Freed 0 MB" every run
+            and not _clip_finished(state, cid, et_date(now), now)
             and (_parse(p["youtube"]["publish_at"]) > now - timedelta(hours=6)
                  or (p.get("facebook") or {}).get("phase") == "scheduled")}
     if not live:
