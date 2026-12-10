@@ -277,9 +277,12 @@ def _group(state: dict, job_id: str) -> str:
 
 
 def _needs_dub(state: dict, config: dict, job: dict, cid: str) -> bool:
-    """A non-English job's clip waits for its English voice (user, 10 Dec)."""
+    """A non-English job's clip waits for its English voice (user, 10 Dec). The free voice allows 10 a day, so
+    only a clip that passed the boring check is dubbed: Gemini rates the original first."""
+    r = (state.get("ratings") or {}).get(cid) if config.get("rate_clips") else {"score": None}
     return (bool(config.get("dub")) and (job.get("lang") or "en").split("-")[0] not in ("en", "")
-            and cid not in state.get("dubbed", {}))
+            and cid not in state.get("dubbed", {}) and r is not None
+            and (r["score"] is None or r["score"] >= config.get("min_clip_score", 7)))
 
 
 def dub_step(state: dict, config: dict, data: Path, home: Path, log, dub=None) -> None:
@@ -318,7 +321,6 @@ def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, 
     titled = {cid: t["title"] for cid, t in (state.get("titles") or {}).items() if (t or {}).get("title")}
     todo = [(job_id, c) for job_id, job in list(state["jobs"].items()) for c in job_clips(job_id, data, source_key(job))
             if not any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
-            and not _needs_dub(state, config, job, c.id)  # judged with its English voice
             and (data / f"{c.id}.mp4").exists() and c.id in titled][:RATE_AT_ONCE]  # judged with its real title
 
     def judge(c):

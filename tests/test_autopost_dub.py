@@ -1,4 +1,6 @@
 """User (10 Dec): an Indian streamer's clips get an English voice over the game sound before they post."""
+import base64
+import json
 import tempfile
 import types
 import unittest
@@ -75,6 +77,27 @@ class DubStep(unittest.TestCase):
         self.assertNotIn("c1", self.state["skipped"])  # waits for the quota, then gets its voice
         self.assertTrue(autopost._needs_dub(self.state, self.cfg, self.state["jobs"]["j1"], "c1"))
         self.assertNotIn("c1", self.state.get("dubbed", {}))
+
+    def test_only_a_clip_that_passed_the_boring_check_is_dubbed(self):
+        cfg, job = {**self.cfg, "rate_clips": True, "min_clip_score": 8.5}, self.state["jobs"]["j1"]
+        self.assertFalse(autopost._needs_dub(self.state, cfg, job, "c1"))  # not rated yet: rated first
+        self.state["ratings"] = {"c1": {"score": 7}}
+        self.assertFalse(autopost._needs_dub(self.state, cfg, job, "c1"))  # boring: no voice spent on it
+        self.state["ratings"] = {"c1": {"score": 9}}
+        self.assertTrue(autopost._needs_dub(self.state, cfg, job, "c1"))
+
+    def test_the_voice_tries_the_next_key_when_one_is_used_up(self):
+        (self.data / "gemini_key.txt").write_text("k1\nk2\n")
+        used = []
+        def http(req):
+            used.append(req.get_header("X-goog-api-key"))
+            if used[-1] == "k1":
+                raise D.M.urllib.error.HTTPError(req.full_url, 429, "quota", {}, None)
+            return json.dumps({"candidates": [{"content": {"parts": [{"inlineData": {
+                "data": base64.b64encode(b"RIFF....").decode(), "mimeType": "audio/wav"}}]}}]})
+        D.M.gemini_tts(self.data, "hi", self.data / "v.wav", http=http)
+        self.assertEqual(used, ["k1", "k1", "k2"])  # both models on the first key, then the second key
+        self.assertEqual((self.data / "v.wav").read_bytes(), b"RIFF....")
 
     def test_a_hindi_video_is_let_in_when_it_will_be_dubbed(self):
         cfg = {**CONFIG, "english_only": True, "dub": True}
