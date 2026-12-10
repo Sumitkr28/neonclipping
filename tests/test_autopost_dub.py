@@ -25,10 +25,17 @@ class Maths(unittest.TestCase):
                  {"start": 3.0, "end": 3.4, "text": "Run"}]
         self.assertEqual(D.caption_lines(words), [(0, 0.9, "Bro look!"), (1.0, 1.6, "He ran"), (3.0, 3.4, "Run")])
 
-    def test_one_voice_take_is_cut_at_its_longest_pauses_or_by_word_count(self):
-        # one TTS call per clip: the free key allows 10 a day per model (10 Dec)
-        self.assertEqual(D.split_points([(1.0, 1.4), (0.3, 0.35), (3.0, 3.6)], [2, 2, 2], 5.0), [1.2, 3.3])
-        self.assertEqual(D.split_points([(1.0, 1.4)], [1, 1, 2], 4.0), [1.0, 2.0])
+    def test_the_take_is_cut_where_whisper_hears_each_line(self):
+        # user (10 Dec): cut at pauses, the voice ran up to 4 s ahead of the captions
+        lines = [(0, 1, "Let's go."), (2, 3, "Okay no, not the shotgun."), (4, 5, "Go, go, go."),
+                 (6, 7, "Let me take out its driver.")]
+        said = "Let's go. You know, not the shotgun. Let me take out its driver.".split()
+        times = [(0.0, 0.3), (0.3, 0.5), (1.0, 1.2), (1.2, 1.4), (1.4, 1.6), (1.6, 1.7), (1.7, 2.1),
+                 (3.0, 3.2), (3.2, 3.3), (3.3, 3.5), (3.5, 3.6), (3.6, 3.7), (3.7, 4.0)]
+        heard = [(a, b, w) for (a, b), w in zip(times, said)]
+        # "Okay no" misheard: the line still starts 2 words before "not"; "Go, go, go" was skipped: no time
+        self.assertEqual(D.line_cuts(lines, heard, 4.2), [0.0, 0.75, 2.55, 2.55, 4.2])
+        self.assertEqual(D.line_cuts(lines, [], 4.2), [0.0, 4.2, 4.2, 4.2, 4.2])  # nothing heard: one part
 
 
 class DubStep(unittest.TestCase):

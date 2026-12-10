@@ -2,6 +2,7 @@
 voice-separation model (UVR MDX-Net Kim_Vocal_2, ~65 MB, run by the onnxruntime that came with faster-whisper),
 the clip's own English captions (Gemini's translation, already burned in by NeonClipping) are read line by line
 by one US voice timed to those captions, and mixed over the game sound that is left."""
+import difflib
 import json
 import re
 import subprocess
@@ -105,29 +106,36 @@ def _ffmpeg(args: list[str], stdin: bytes | None = None) -> bytes:
     return r.stdout
 
 
-def split_points(pauses: list[tuple[float, float]], words: list[int], length: float) -> list[float]:
-    """Where to cut one voice take into len(words) lines: the middle of its longest pauses, or (too few pauses)
-    in proportion to each line's word count."""
-    need = len(words) - 1
-    longest = sorted(sorted(pauses, key=lambda p: p[1] - p[0], reverse=True)[:need])
-    if len(longest) == need:
-        return [(a + b) / 2 for a, b in longest]
-    total, at, out = sum(words), 0, []
-    for n in words[:-1]:
-        at += n
-        out.append(length * at / total)
-    return out
+def line_cuts(lines: list[tuple[float, float, str]], heard: list[tuple[float, float, str]], length: float) -> list[float]:
+    """Where each caption line starts in one voice take (user, 10 Dec: cut at pauses, the voice ran 4 s ahead of the
+    captions). heard: Whisper's (start, end, word) of the take, matched to the caption words in order. A line the
+    voice skipped gets no time; a line whose first words were not heard starts that many words before its first
+    heard one. Returns len(lines) + 1 times, from 0 to length."""
+    norm = lambda w: re.sub(r"[^a-z0-9]", "", w.lower())
+    cap = [norm(w) for _, _, t in lines for w in t.split()]
+    at = {}  # caption word -> heard word
+    for i, j, n in difflib.SequenceMatcher(None, cap, [norm(w) for _, _, w in heard], autojunk=False).get_matching_blocks():
+        at.update({i + k: j + k for k in range(n)})
+    cuts, first = [0.0], 0
+    for _, _, t in lines[:-1]:
+        first += len(t.split())  # the next line's first caption word
+        nxt = next((x for x in sorted(at) if x >= first), None)
+        lo = max((at[x] + 1 for x in at if x < first), default=0)  # never back into words already said
+        h = len(heard) if nxt is None else min(max(at[nxt] - (nxt - first), lo), len(heard))
+        t0 = length if h >= len(heard) else (heard[h][0] if h == 0 else (heard[h - 1][1] + heard[h][0]) / 2)
+        cuts.append(max(t0, cuts[-1]))
+    return cuts + [length]
 
 
-def _pauses(wav: Path) -> list[tuple[float, float]]:
-    r = subprocess.run(["ffmpeg", "-v", "info", "-i", str(wav), "-af", "silencedetect=noise=-35dB:d=0.15", "-f", "null", "-"],
-                       capture_output=True, text=True)
-    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
-    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
-    return [(a, b) for a, b in zip(starts, ends) if a > 0.05]  # not the lead-in
+def _hear(data: Path, take: Path) -> list[tuple[float, float, str]]:
+    """Whisper's words of the English voice take, with their times (the model already used for captions)."""
+    from faster_whisper import WhisperModel
+    m = WhisperModel("small", device="cpu", compute_type="int8", download_root=str(data / "models"))
+    segs, _ = m.transcribe(str(take), language="en", word_timestamps=True)
+    return [(w.start, w.end, w.word) for s in segs for w in (s.words or [])]
 
 
-def dub_clip(home: Path, data: Path, cid: str, tts=None, session=None) -> Path:
+def dub_clip(home: Path, data: Path, cid: str, tts=None, session=None, hear=None) -> Path:
     """Replace the streamer's voice in data/<cid>.mp4 with an English one reading its captions (in place)."""
     clip, meta = data / f"{cid}.mp4", data / f"{cid}.json"
     words = (json.loads(meta.read_text(encoding="utf-8")).get("settings") or {}).get("words") or []
@@ -144,8 +152,8 @@ def dub_clip(home: Path, data: Path, cid: str, tts=None, session=None) -> Path:
     work.mkdir(exist_ok=True)
     try:
         _ffmpeg(["-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-", str(work / "game.wav")], game.tobytes())
-        # one voice call per clip (Gemini TTS allows only a few a minute): every line on its own paragraph, so the
-        # take pauses between lines; it is cut at those pauses and each line starts with its captions
+        # one voice call per clip (Gemini TTS allows 10 a day): every line on its own paragraph; Whisper finds where
+        # each line starts in the take, it is cut there and each line starts with its captions
         take = work / "voice.wav"
         for wait in (0, 65):  # HTTP 429: the per-minute limit, wait it out once
             time.sleep(wait)
@@ -156,17 +164,19 @@ def dub_clip(home: Path, data: Path, cid: str, tts=None, session=None) -> Path:
                 if "429" not in str(e) or wait:
                     raise
         length = M._probe(take)["duration"]
-        cuts = [0.0, *split_points(_pauses(take), [len(t.split()) for _, _, t in lines], length), length]
-        filters = [f"[2:a]aresample={SR},aformat=channel_layouts=stereo,asplit={len(lines)}"
-                   + "".join(f"[p{n}]" for n in range(len(lines)))]
-        for n, (start, end, _) in enumerate(lines):
-            said = max(cuts[n + 1] - cuts[n], 0.1)
+        cuts = line_cuts(lines, (hear or (lambda t: _hear(data, t)))(take), length)
+        keep = [n for n in range(len(lines)) if cuts[n + 1] - cuts[n] > 0.05]  # a skipped line has no voice
+        filters = [f"[2:a]aresample={SR},aformat=channel_layouts=stereo,asplit={len(keep)}"
+                   + "".join(f"[p{n}]" for n in keep)]
+        for n in keep:
+            start, end, _ = lines[n]
+            said = cuts[n + 1] - cuts[n]
             tempo = min(max(said / max(end - start, 0.5), TEMPO[0]), TEMPO[1])  # match the captions' pace
             ms = int(start * 1000)
             filters.append(f"[p{n}]atrim={cuts[n]:.3f}:{cuts[n + 1]:.3f},asetpts=PTS-STARTPTS,atempo={tempo:.3f},"
                            f"adelay={ms}|{ms},volume=1.6[v{n}]")
-        mixed = "".join(f"[v{n}]" for n in range(len(lines)))
-        graph = ";".join(filters) + f";[1:a]volume=0.9[g];[g]{mixed}amix=inputs={len(lines) + 1}:duration=first:normalize=0[a]"
+        mixed = "".join(f"[v{n}]" for n in keep)
+        graph = ";".join(filters) + f";[1:a]volume=0.9[g];[g]{mixed}amix=inputs={len(keep) + 1}:duration=first:normalize=0[a]"
         part = work / "dubbed.mp4"
         _ffmpeg(["-i", str(clip), "-i", str(work / "game.wav"), "-i", str(take), "-filter_complex", graph, "-map", "0:v",
                  "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part)])
