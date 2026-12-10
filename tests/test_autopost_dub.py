@@ -1,0 +1,88 @@
+"""User (10 Dec): an Indian streamer's clips get an English voice over the game sound before they post."""
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+import autopost
+import autopost_dub as D
+from tests.test_autopost_moments import words_of
+
+CONFIG = {"make": {"count": 2, "min_len": 30, "max_len": 60}, "gemini_models": ["m"]}
+
+
+class Maths(unittest.TestCase):
+    def test_stft_round_trip_and_caption_lines(self):
+        t = np.sin(np.linspace(0, 2000, D.HOP * (D.DIM_T - 1)))[None].repeat(2, 0)
+        self.assertTrue(np.allclose(D._istft(D._stft(t), t.shape[1]), t, atol=1e-6))
+        words = [{"start": 0, "end": 0.4, "text": "Bro"}, {"start": 0.5, "end": 0.9, "text": "look!"},
+                 {"start": 1.0, "end": 1.3, "text": "He"}, {"start": 1.3, "end": 1.6, "text": "ran"},
+                 {"start": 3.0, "end": 3.4, "text": "Run"}]
+        self.assertEqual(D.caption_lines(words), [(0, 0.9, "Bro look!"), (1.0, 1.6, "He ran"), (3.0, 3.4, "Run")])
+
+    def test_one_voice_take_is_cut_at_its_longest_pauses_or_by_word_count(self):
+        # one TTS call per clip: the free key allows 10 a day per model (10 Dec)
+        self.assertEqual(D.split_points([(1.0, 1.4), (0.3, 0.35), (3.0, 3.6)], [2, 2, 2], 5.0), [1.2, 3.3])
+        self.assertEqual(D.split_points([(1.0, 1.4)], [1, 1, 2], 4.0), [1.0, 2.0])
+
+
+class DubStep(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+        for c in ("c1", "c2"):
+            (self.data / f"{c}.mp4").write_bytes(b"x")
+        self.state = {"jobs": {"j1": {"lang": "hi"}, "j2": {"lang": "en"}}, "posts": {}, "skipped": {}}
+        self.cfg = {"dub": True}
+        clips = {"j1": [types.SimpleNamespace(id="c1")], "j2": [types.SimpleNamespace(id="c2")]}
+        self.patch = mock.patch.object(autopost, "job_clips", lambda job_id, data, key: clips[job_id])
+        self.patch.start()
+        self.dubbed = []
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def step(self, dub=None):
+        autopost.dub_step(self.state, self.cfg, self.data, self.data, lambda m: None,
+                          dub=dub or types.SimpleNamespace(dub_clip=lambda home, data, cid: self.dubbed.append(cid)))
+
+    def test_only_the_hindi_clip_is_dubbed_once_and_waits_until_then(self):
+        job = self.state["jobs"]["j1"]
+        self.assertTrue(autopost._needs_dub(self.state, self.cfg, job, "c1"))
+        self.assertFalse(autopost._needs_dub(self.state, self.cfg, self.state["jobs"]["j2"], "c2"))
+        self.assertFalse(autopost._needs_dub(self.state, {}, job, "c1"))  # dubbing off: nothing waits
+        self.step()
+        self.step()
+        self.assertEqual(self.dubbed, ["c1"])
+        self.assertFalse(autopost._needs_dub(self.state, self.cfg, job, "c1"))
+
+    def test_three_failures_skip_the_clip(self):
+        def boom(home, data, cid):
+            raise D.DubError("no captions")
+        for _ in range(4):
+            self.step(types.SimpleNamespace(dub_clip=boom))
+        self.assertIn("no English voice", self.state["skipped"]["c1"])
+
+    def test_the_voice_quota_never_counts_as_a_failure(self):
+        def limited(home, data, cid):
+            raise D.M.MythError("Gemini TTS failed (gemini-3.8-flash-tts: HTTP 429)")
+        for _ in range(5):
+            self.step(types.SimpleNamespace(dub_clip=limited))
+        self.assertNotIn("c1", self.state["skipped"])  # waits for the quota, then gets its voice
+        self.assertTrue(autopost._needs_dub(self.state, self.cfg, self.state["jobs"]["j1"], "c1"))
+        self.assertNotIn("c1", self.state.get("dubbed", {}))
+
+    def test_a_hindi_video_is_let_in_when_it_will_be_dubbed(self):
+        cfg = {**CONFIG, "english_only": True, "dub": True}
+        try:
+            autopost.pick_moments("https://youtu.be/6y23cQpanKA", "T", cfg, words_of=words_of("hi"), gem=None)
+        except Exception as e:  # it goes on to pick moments (no Gemini here): anything but the refusal
+            self.assertNotIn("English only", str(e))
+
+
+if __name__ == "__main__":
+    unittest.main()

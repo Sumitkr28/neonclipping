@@ -64,6 +64,7 @@ DEFAULT_CONFIG = {
     "min_score": 0,
     "rate_clips": False,  # the boring check: Gemini watches each finished clip; under min_clip_score is never posted
     "min_clip_score": 7,
+    "dub": False,  # user (10 Dec): a non-English streamer's clips get an English voice (autopost_dub) before posting
     "review": True,
     "youtube_enabled": True,
     "instagram_enabled": True,
@@ -275,6 +276,38 @@ def _group(state: dict, job_id: str) -> str:
     return (state["jobs"].get(job_id) or {}).get("parent") or job_id
 
 
+def _needs_dub(state: dict, config: dict, job: dict, cid: str) -> bool:
+    """A non-English job's clip waits for its English voice (user, 10 Dec)."""
+    return (bool(config.get("dub")) and (job.get("lang") or "en").split("-")[0] not in ("en", "")
+            and cid not in state.get("dubbed", {}))
+
+
+def dub_step(state: dict, config: dict, data: Path, home: Path, log, dub=None) -> None:
+    """One clip per run (each takes a minute or two): the streamer's voice out, an English one in. A clip that
+    fails 3 times is skipped: the gaming channel is English only."""
+    if not config.get("dub"):
+        return
+    for job_id, job in list(state["jobs"].items()):
+        for c in job_clips(job_id, data, source_key(job)):
+            if (not _needs_dub(state, config, job, c.id) or c.id in state["posts"] or c.id in state["skipped"]
+                    or not (data / f"{c.id}.mp4").exists()):
+                continue
+            try:
+                (dub or __import__("autopost_dub")).dub_clip(home, data, c.id)
+                state.setdefault("dubbed", {})[c.id] = _iso(datetime.now(UTC))
+                log(f"Dubbed {c.id} into English")
+            except Exception as e:
+                if "429" in str(e):  # Gemini's voice quota, not the clip: try again on a later run, uncounted
+                    log(f"Dub of {c.id} waits: Gemini voice limit ({e})")
+                    return
+                n = _attempt(state, c.id, "dub")
+                log(f"Dub of {c.id} failed (attempt {n}): {e!r}")
+                if n >= MAX_ATTEMPTS:
+                    state["skipped"][c.id] = f"no English voice: {e}"[:200]
+            save_state(state, home)
+            return
+
+
 def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, gemini=autopost_gemini,
                neon=None) -> list[str]:
     """The boring check (user, 24 Nov): Gemini watches every finished clip before it can be posted. A clip under
@@ -285,6 +318,7 @@ def rate_clips(state: dict, config: dict, data: Path = DATA, home: Path = HOME, 
     titled = {cid: t["title"] for cid, t in (state.get("titles") or {}).items() if (t or {}).get("title")}
     todo = [(job_id, c) for job_id, job in list(state["jobs"].items()) for c in job_clips(job_id, data, source_key(job))
             if not any(x in ratings or x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was))
+            and not _needs_dub(state, config, job, c.id)  # judged with its English voice
             and (data / f"{c.id}.mp4").exists() and c.id in titled][:RATE_AT_ONCE]  # judged with its real title
 
     def judge(c):
@@ -344,6 +378,8 @@ def candidates(state: dict, config: dict, data: Path = DATA,
             c = dataclasses.replace(c, lang=job.get("lang", ""))
             if any(overlaps(c, p) for p in posted):
                 continue
+            if _needs_dub(state, config, job, c.id):
+                continue  # not dubbed yet: wait, do not skip
             if ratings is not None:  # the boring check (user): Gemini has watched the finished clip
                 r = _rating(ratings, c)
                 if r is None:
@@ -1149,7 +1185,8 @@ def pick_moments(url: str, title: str, config: dict, home: Path = HOME, words_of
     if not words and not duration:  # no captions but a length: Gemini can still watch it (26 Nov)
         return None
     english = not words or lang.split("-")[0] in ("en", "")  # no captions: nothing to translate, local finder fallback
-    if not english and config.get("english_only"):  # user (3 Dec): the new gaming channel is English only
+    # user (3 Dec): the new gaming channel is English only; (10 Dec) unless its clips are dubbed into English
+    if not english and config.get("english_only") and not config.get("dub"):
         raise RuntimeError(f"Not added: this video is in '{lang}', and the gaming channel is English only. "
                            "Send English streamer videos (IShowSpeed, Kai Cenat, CaseOh...).")
     m, models = config["make"], config["gemini_models"]
@@ -2916,6 +2953,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             lines.extend(refresh_hashtag_pool(state, config, home, now, youtube))
         except Exception as e:
             log(f"Hashtag pool step failed: {e!r}")
+        try:
+            dub_step(state, config, data, home, log)
+        except Exception as e:
+            log(f"Dub step failed: {e!r}")
         try:
             lines.extend(ensure_titles(state, config, data, home, now, gemini))
         except Exception as e:

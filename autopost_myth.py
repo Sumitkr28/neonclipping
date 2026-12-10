@@ -533,14 +533,14 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
 
 # ---------- 3. narration ----------
 
-def gemini_tts(home: Path, text: str, out: Path, http=None) -> Path:
-    """Hindi narration of `text` as a WAV at `out` (Gemini TTS, the same free key)."""
+def gemini_tts(home: Path, text: str, out: Path, http=None, voice: str = "", style: str = "") -> Path:
+    """Narration of `text` as a WAV at `out` (Gemini TTS, the same free key); the mythology voice unless given."""
     key = G.load_key(home)
     if not key:
         raise MythError("No Gemini key: save one in data\\autopost\\gemini_key.txt")
-    body = json.dumps({"contents": [{"parts": [{"text": f"{TTS_STYLE} {text}"}]}],
+    body = json.dumps({"contents": [{"parts": [{"text": f"{style or TTS_STYLE} {text}"}]}],
                        "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
-                           "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}}}}).encode()
+                           "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice or TTS_VOICE}}}}}).encode()
     last = ""
     for model in TTS_MODELS:
         req = urllib.request.Request(G.ENDPOINT.format(model=model), data=body, method="POST",
