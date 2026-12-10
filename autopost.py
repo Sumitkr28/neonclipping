@@ -2385,8 +2385,16 @@ def myth_target(state: dict, config: dict, now: datetime):
     return None
 
 
-def myth_thumb_prompt(title: str) -> str:
-    """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec)."""
+def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
+    """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec). With the
+    story's thumb_scene and thumb_text (user, 10 Dec: like the 11 Dec Hanuman vs Lankini 'एक मुक्का!' one): the
+    hero face to face with the opponent, movie-poster look, 2-3 big words."""
+    if scene and text:
+        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story. "
+                "Photorealistic, cinematic epic movie-poster look, dramatic lighting, very high contrast, rich saturated "
+                f"colours. {scene.strip()} Big bold yellow Hindi text with a thick black outline at the top, spelled "
+                f"exactly: '{text.strip()}'. Reverent and devotional, true to traditional iconography, no gore. "
+                "No other text, no logo, no watermark.")
     question = (title.split("?")[0] + "?") if "?" in title else title.split("!")[0]
     story = re.sub(r"#\S+", "", title.split("?")[-1] if "?" in title else title).strip(" 😱🏹🚩🤯🔥")
     return ("Vertical 9:16 YouTube Shorts thumbnail for a Hindi Hindu-mythology story. Cinematic, photorealistic "
@@ -2410,7 +2418,8 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
             if (config.get("mythology") or {}).get("thumb") == "gemini_app":
                 app = app or __import__("autopost_myth")
                 out = data / "studio_thumbs" / f"myth_{rec['video_id']}.jpg"
-                img = app.gemini_image(myth_thumb_prompt(rec.get("title", "")), data / "studio_thumbs" / f"myth_{rec['video_id']}.png")
+                img = app.gemini_image(myth_thumb_prompt(rec.get("title", ""), rec.get("thumb_scene", ""), rec.get("thumb_text", "")),
+                                       data / "studio_thumbs" / f"myth_{rec['video_id']}.png")
                 Image.open(img).convert("RGB").save(out, "JPEG", quality=92)
                 yt.set_thumbnail(home / "mythology", rec["video_id"], out)
                 rec["thumb"] = True
@@ -2447,7 +2456,7 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
 GENERIC_MYTH_TAGS = {"shorts", "hindumythology", "sanatandharma", "bhakti", "mythology", "hindu", "viral", "trending"}
 
 
-def myth_title(title: str, tags: list[str], n: int = 3) -> str:
+def myth_title(title: str, tags: list[str], n: int = 5) -> str:  # user (10 Dec): 4-5 like the hits
     """The title plus its first `n` story-specific hashtags (user: e.g. '#ganesha #mahadev'), max 100 chars."""
     picks = [t.lstrip("#") for t in tags if t.lstrip("#").lower() not in GENERIC_MYTH_TAGS][:n]
     out = title.strip()
@@ -2469,10 +2478,12 @@ def _limit_reset(error: str, now: datetime) -> datetime | None:
     return t + timedelta(minutes=5)
 
 
-MYTH_FOOTER = ("🔱 Hindu Mythology\n🕉️ Sanatan Dharma\n📖 Ramayana & Mahabharata\n✨ Divine Stories & Facts\n🎬 AI Cinematic Shorts\n\n"
+# user (10 Dec): no "AI" line, and the trending block the Aug-Sep hits had (no #ai). YouTube ignores every
+# hashtag only past 60 (support.google.com/youtube/answer/6390658): 18 here + at most 5 story tags
+MYTH_FOOTER = ("🔱 Hindu Mythology\n🕉️ Sanatan Dharma\n📖 Ramayana & Mahabharata\n✨ Divine Stories & Facts\n\n"
                "Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏\n\n"
-               "#hindu #ytshorts #youtubeshorts #mythology #krishna #krishnastatus #shiv #sanatandharma #sanatan "
-               "#jaishreeram #ramayan")  # 11 + at most 4 story tags: YouTube ignores all hashtags past 15
+               "#hindu #sanatandharma #sanatan #bhakti #jaishreeram #ramayan #mahabharat #krishna #shiv #mythology "
+               "#hindumythology #shortvideo #ytshorts #youtubeshorts #shorts #viral #viralnow #trending")
 
 
 def myth_description(title: str, story: str, tags: list[str]) -> str:
@@ -2511,7 +2522,8 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, tags,
                         category="24", language="hi", synthetic=True)
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
-        status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else ""}
+        status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else "",
+                  "thumb_text": out.get("thumb_text", ""), "thumb_scene": out.get("thumb_scene", "")}
         msg = (f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
                if pub else f"🕉 Mythology SAMPLE (private, only you can see it): {out['title']} https://youtu.be/{vid}"
                            " Watch it, then tell Claude 'approve mythology' to start daily posts.")

@@ -270,6 +270,15 @@ class LikeTheHits(unittest.TestCase):
         self.assertIn("Surasa speaks this line in their own powerful voice", M.clip_prompt(s, s["scenes"][1]))
         self.assertIn("narrator", M.clip_prompt(s, s["scenes"][0]))
 
+    def test_five_story_hashtags_and_the_thumbnail_hook_come_through(self):
+        # user (10 Dec): 4-5 hashtags like the hits; a 2-3 word hook and a face-off scene for the thumbnail
+        a = story_answer(hashtags=["#hanuman", "#bajrangbali", "#lankini", "#ramayan", "#jaishreeram", "#ai", "#hindu"],
+                         thumb_text="एक मुक्का!", thumb_scene="Hanuman face to face with Lankini at the gate of Lanka.")
+        s = M.parse_story(a)
+        self.assertEqual(s["tags"], ["#hanuman", "#bajrangbali", "#lankini", "#ramayan", "#jaishreeram"])
+        self.assertEqual((s["thumb_text"], s["thumb_scene"][:7]), ("एक मुक्का!", "Hanuman"))
+        self.assertEqual(M.parse_story(story_answer())["thumb_text"], "")  # an old story.json still parses
+
     def test_the_hero_is_one_of_the_channels_big_four(self):
         self.assertEqual(M.next_hero(["जब हनुमान जी ने...", "जब श्रीराम ने...", "जब महादेव ने..."]), "Krishna")
 

@@ -41,8 +41,10 @@ PROGRESS = re.compile(r"generating your video|take a few minutes|check back|vide
 LIMIT_WORDS = re.compile(r"limit|quota|try again (later|tomorrow|in)|come back (later|tomorrow)|upgrade", re.I)
 
 _S = {"type": "STRING"}
-STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description", "hashtags", "characters", "scenes"],
+STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description", "hashtags", "characters", "scenes",
+                                              "thumb_text", "thumb_scene"],
                 "properties": {"episode": _S, "title": _S, "description": _S, "characters": _S,
+                               "thumb_text": _S, "thumb_scene": _S,
                                "hashtags": {"type": "ARRAY", "items": _S},
                                "scenes": {"type": "ARRAY", "items": {
                                    "type": "OBJECT", "required": ["video", "narration"],
@@ -129,9 +131,16 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "'जब महादेव ने त्रिशूल से अंधकासुर का अंत किया! 🔱'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
         "question; separate the lines with \\n. No hashtags here.",
-        "- hashtags: 3-4 correctly spelled hashtags: the hero (#hanuman, #shriram, #mahadev, #shiv, #krishna), the "
-        "epic (#ramayan, #mahabharat - never #mahabharata - or #purana) and one of #jaishreeram, #sanatandharma, "
-        "#bhakti. No #ai, #viral, #shorts or other filler.",
+        "- hashtags: 4-5 correctly spelled hashtags: the hero (#hanuman, #shriram, #mahadev, #shiv, #krishna), the "
+        "hero's other popular name if any (#bajrangbali, #bholenath), the epic (#ramayan, #mahabharat - never "
+        "#mahabharata - or #purana) and one of #jaishreeram, #harharmahadev, #jaishrikrishna. No #ai, #viral, "
+        "#shorts or other filler.",
+        # user (10 Dec): a click-worthy thumbnail like the 11 Dec one: Hanuman vs Lankini and 'एक मुक्का!'
+        "- thumb_text: the thumbnail hook: 2-3 Hindi (Devanagari) words that make people curious to watch, not "
+        "the title and not giving the ending away, e.g. 'एक मुक्का!' or 'सुरसा का मुंह!'.",
+        "- thumb_scene: one English sentence for the thumbnail picture: the hero face to face with the story's "
+        "opponent (or the story's biggest moment if there is none), both faces large and close to the camera and "
+        "filling the frame, their looks, the setting, the emotion (the hero calm, fearless and divine).",
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",
@@ -172,12 +181,13 @@ def parse_story(answer: dict, recent=()) -> dict:
     if not episode or episode.casefold() in {r.casefold() for r in recent}:
         raise ValueError("episode missing or already used")
     tags = [t.replace("#mahabharata", "#mahabharat") for t in filter(None, map(_tag, answer.get("hashtags") or []))]
-    tags = [t for t in dict.fromkeys(tags) if t.lower() not in FILLER][:4]  # Studio (3 Dec): 3-4 focused, no filler
+    tags = [t for t in dict.fromkeys(tags) if t.lower() not in FILLER][:5]  # user (10 Dec): 4-5 like the hits, no filler
     for t in ("#sanatandharma", "#bhakti"):
         if len(tags) < 3 and t not in tags:
             tags.append(t)
     return {"episode": episode, "title": title, "description": str(answer.get("description") or "").strip(),
-            "tags": tags, "characters": str(answer.get("characters") or "").strip(), "scenes": scenes}
+            "tags": tags, "characters": str(answer.get("characters") or "").strip(), "scenes": scenes,
+            "thumb_text": str(answer.get("thumb_text") or "").strip(), "thumb_scene": str(answer.get("thumb_scene") or "").strip()}
 
 
 def write_story(home: Path, models: list[str], recent: list[str], http=None, past_titles=(), idea: str = "") -> dict:
@@ -712,4 +722,4 @@ def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None
         if p != final:
             p.unlink(missing_ok=True)
     return {"video": final, "title": story["title"], "description": story["description"], "tags": story["tags"],
-            "episode": story["episode"]}
+            "episode": story["episode"], "thumb_text": story.get("thumb_text", ""), "thumb_scene": story.get("thumb_scene", "")}

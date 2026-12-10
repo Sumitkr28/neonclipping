@@ -58,7 +58,7 @@ class MythStep(unittest.TestCase):
         self.assertEqual(autopost._iso(up["pub"]), "2026-11-24T13:30:00Z")  # 19:00 IST
         self.assertEqual(up["tags"], ["shiva", "mahadev"])
         self.assertIn("कथा\n#shiva #mahadev\n", up["desc"])  # story hashtags, then the user's fixed block (29 Nov)
-        self.assertTrue(up["desc"].endswith("#jaishreeram #ramayan"))
+        self.assertTrue(up["desc"].endswith("#viral #viralnow #trending"))
         self.assertFalse(video.exists())  # uploaded: the file is removed from D:
         self.assertIn("Mythology Short scheduled", msg)
         st = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
@@ -150,6 +150,9 @@ class MythTitle(unittest.TestCase):
         self.assertEqual(autopost.myth_title("गणेश जी का दांत? 😱 Lord Ganesha", tags),
                          "गणेश जी का दांत? 😱 Lord Ganesha #ganesha #mahadev #parashurama")
         self.assertLessEqual(len(autopost.myth_title("x" * 99, tags)), 100)
+        five = ["#hanuman", "#bajrangbali", "#lankini", "#ramayan", "#jaishreeram"]  # user (10 Dec): 4-5 like the hits
+        self.assertEqual(autopost.myth_title("जब लंकिनी ने मार्ग रोका! 👹", five),
+                         "जब लंकिनी ने मार्ग रोका! 👹 #hanuman #bajrangbali #lankini #ramayan #jaishreeram")
 
 
 class OneDayAhead(MythStep):
@@ -177,7 +180,10 @@ class MythDescription(unittest.TestCase):
         self.assertTrue(d.startswith("🔱 Welcome to your destination for Hindu Mythology Shorts.\n\nअर्जुन और गंगा Hindu Mythology\n"
                                      "Arjuna and Ganga story\nMahabharata war\n#arjuna #ganga\n\n🔱 Hindu Mythology\n🕉️ Sanatan Dharma"))
         self.assertIn("Subscribe for daily mythology Shorts and stay connected to the wisdom of Sanatan Dharma. 🙏", d)
-        self.assertTrue(d.endswith("#sanatandharma #sanatan #jaishreeram #ramayan"))
+        self.assertTrue(d.endswith("#shorts #viral #viralnow #trending"))  # user (10 Dec): the hits' trending block
+        self.assertNotIn("AI Cinematic", d)  # user (10 Dec): never mark the videos as AI
+        self.assertNotIn("#ai", d.split())
+        self.assertLessEqual(d.count("#"), 60 - 5)  # YouTube ignores every hashtag past 60
 
 
 class MythHookThumbnail(unittest.TestCase):
@@ -188,6 +194,10 @@ class MythHookThumbnail(unittest.TestCase):
         p = autopost.myth_thumb_prompt("गणेश जी की तीन पत्नियां कौन थीं? 😱 Lord Ganesha #ganesha")
         self.assertIn("'गणेश जी की तीन पत्नियां कौन थीं?'", p)
         self.assertIn("Lord Ganesha", p)
+        face_off = autopost.myth_thumb_prompt("जब लंकिनी ने मार्ग रोका! 👹", "Hanuman face to face with Lankini.", "एक मुक्का!")
+        self.assertIn("Hanuman face to face with Lankini.", face_off)  # user (10 Dec): hero vs opponent, 2-3 words
+        self.assertIn("spelled exactly: 'एक मुक्का!'", face_off)
+        self.assertNotIn("लंकिनी", face_off)  # the hook replaces the long title text
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             drawn, set_ = [], []
@@ -195,13 +205,17 @@ class MythHookThumbnail(unittest.TestCase):
             def draw(prompt, out):
                 out.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (768, 1376)).save(out); drawn.append(prompt)
                 return out
-            state = {"myth": {"2026-12-03": {"status": "uploaded", "video_id": "V1", "title": "कौन थीं? Lord X"}}}
-            autopost._myth_thumb_step(state, {"mythology": {"thumb": "gemini_app"}}, d, d, lambda m: None,
-                                      studio=types.SimpleNamespace(close_chrome=lambda: None),
-                                      yt=types.SimpleNamespace(set_thumbnail=lambda home, vid, img: set_.append((vid, img.suffix))),
-                                      app=types.SimpleNamespace(gemini_image=draw))
-            self.assertEqual((len(drawn), set_), (1, [("V1", ".jpg")]))
+            state = {"myth": {"2026-12-03": {"status": "uploaded", "video_id": "V1", "title": "कौन थीं? Lord X"},
+                              "2026-12-05": {"status": "uploaded", "video_id": "V2", "title": "जब...! 👹",
+                                             "thumb_text": "एक मुक्का!", "thumb_scene": "Hanuman faces Lankini."}}}
+            for _ in range(2):  # one Short per run
+                autopost._myth_thumb_step(state, {"mythology": {"thumb": "gemini_app"}}, d, d, lambda m: None,
+                                          studio=types.SimpleNamespace(close_chrome=lambda: None),
+                                          yt=types.SimpleNamespace(set_thumbnail=lambda home, vid, img: set_.append((vid, img.suffix))),
+                                          app=types.SimpleNamespace(gemini_image=draw))
+            self.assertEqual((len(drawn), set_), (2, [("V1", ".jpg"), ("V2", ".jpg")]))
             self.assertTrue(state["myth"]["2026-12-03"]["thumb"])
+            self.assertIn("Hanuman faces Lankini.", drawn[1])  # the story's own hook reaches the Gemini app
 
 
 class EveryOtherDay(unittest.TestCase):
