@@ -2400,7 +2400,8 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
         stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(minutes=75)
         if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= 3                 or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
             return
-    made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1}
+    made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1,
+                 **({"limit_told": True} if (rec or {}).get("limit_told") else {})}  # one limit message a day
     (spawn or _spawn)(["myth"])
     log(f"Mythology Short for {day}: being made")
 
@@ -2516,8 +2517,8 @@ def myth_title(title: str, tags: list[str], n: int = 5) -> str:  # user (10 Dec)
 def _limit_reset(error: str, now: datetime) -> datetime | None:
     """'Gemini video limit: Limit reached · Resets 3:42 AM' -> that time (IST, next occurrence) + 5 min."""
     m = re.search(r"Resets\s+(\d{1,2}):(\d{2})\s*([AP]M)", error, re.I)
-    if not m:
-        return None
+    if not m:  # 11 Dec: a locked account shows no reset time: look again in 2 hours
+        return now + timedelta(hours=2) if "Gemini video limit" in error else None
     h = int(m.group(1)) % 12 + (12 if m.group(3).upper() == "PM" else 0)
     t = now.astimezone(IST).replace(hour=h, minute=int(m.group(2)), second=0, microsecond=0)
     if t <= now:
@@ -2542,6 +2543,11 @@ def myth_description(title: str, story: str, tags: list[str]) -> str:
 def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
     """Once a day at config story_daily (IST), a story video is made and sent on Telegram (user, 11 Dec)."""
     at, ist = config.get("story_daily"), now.astimezone(IST)
+    retry = state.get("story_retry")
+    if retry and now >= _parse(retry):  # both Gemini accounts were at their limit: go on with the waiting video
+        state["story_retry"] = _iso(now + timedelta(hours=2))
+        (spawn or _spawn)(["story"])
+        return
     if not at or state.get("story_last") == ist.date().isoformat() or ist.strftime("%H:%M") < at:
         return
     state["story_last"] = ist.date().isoformat()
@@ -2555,7 +2561,18 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
         out = S.make(home, data, load_config(home)["gemini_models"], idea)
     except Exception as e:
         msg = f"❌ Story video failed: {e}"[:300]
+        reset = _limit_reset(str(e), datetime.now(UTC))
+        told = bool(load_state(home).get("story_retry"))
+        # both Gemini accounts at their video limit (user, 11 Dec): the clips made are kept, _story_step goes on
+        # after the reset and the user is told once; any other failure waits for the next day
+        _mutate_state(home, lambda s, c: s.update(story_retry=_iso(reset)) if reset else s.pop("story_retry", None))
+        if reset:
+            msg = "" if told else (f"⏳ Both Gemini accounts reached their video limit: the story video continues "
+                                   f"after it resets (~{reset.astimezone(IST):%H:%M} IST) and comes here then.")
+            if not msg:
+                return "The story video waits for the Gemini limit."
     else:
+        _mutate_state(home, lambda s, c: s.pop("story_retry", None))
         try:
             S.send_video(home, load_state(home).get("tg_chat"), out["video"],
                          f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
@@ -2623,9 +2640,11 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         status = {"status": "failed", "error": f"{e}"[:200], "at": _iso(datetime.now(UTC))}
         msg = f"Mythology Short failed (will retry, up to 3 tries a day): {e}"
         reset = _limit_reset(str(e), datetime.now(UTC))
-        if reset:
-            status["retry_after"] = _iso(reset)
-            msg = f"Gemini video limit reached: the mythology Short is retried after it resets ({reset.astimezone(IST):%H:%M} IST)."
+        if reset:  # both accounts at their limit (user, 11 Dec): wait for the reset, tell the user once
+            status.update(retry_after=_iso(reset), limit_told=True)
+            told = ((load_state(home).get("myth") or {}).get(day) or {}).get("limit_told")
+            msg = "" if told else (f"⏳ Both Gemini accounts reached their video limit: the mythology Short continues "
+                                   f"after it resets (~{reset.astimezone(IST):%H:%M} IST).")
     finally:
         try:  # user's choice: no browser left open after the task
             __import__("autopost_studio").close_chrome()
@@ -2637,9 +2656,10 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
 
     def record(s, c):
         s.setdefault("myth", {})[day] = {**(s.get("myth", {}).get(day) or {}), **status}
-        s.setdefault("bot_events", []).append({"kind": "myth", "text": msg})
+        if msg:
+            s.setdefault("bot_events", []).append({"kind": "myth", "text": msg})
     _mutate_state(home, record)
-    return msg
+    return msg or "The mythology Short waits for the Gemini limit."
 
 
 def _spawn_add(url: str, campaign: str) -> None:

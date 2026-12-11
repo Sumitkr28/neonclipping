@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import types
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -129,6 +130,60 @@ class Flow(unittest.TestCase):
         self.assertEqual(spawned, [["story"]])
         autopost._story_step({}, {}, datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc), spawned.append)  # off
         self.assertEqual(len(spawned), 1)
+
+
+
+class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini accounts; both at the limit: wait for the reset
+    def clips(self, limited, first, err="Gemini video limit: the input area is locked"):
+        M, tried = S.M, []
+
+        class Page(int):
+            def close(self):
+                pass
+
+        def clip(prompt, out, page=None):
+            tried.append(int(page))
+            if page in limited:
+                raise M.MythError(err)
+            return out
+        with mock.patch.object(M.autopost_studio, "ensure_chrome"), \
+                mock.patch.object(M.autopost_studio, "close_chrome"), \
+                mock.patch.object(M, "Tab", Page), mock.patch.object(M, "gemini_clip", clip):
+            try:
+                return tried, M.clip_any("p", Path("x.mp4"), first=first)
+            except M.MythError as e:
+                return tried, e
+
+    def test_the_other_account_at_the_limit_and_no_switch_for_other_errors(self):
+        self.assertEqual(self.clips({9223}, first=1), ([9223, 9222], Path("x.mp4")))  # story: second, then main
+        self.assertEqual(self.clips(set(), first=0), ([9222], Path("x.mp4")))  # mythology: main first
+        tried, e = self.clips({9222, 9223}, first=0)
+        self.assertEqual(tried, [9222, 9223])
+        self.assertIn("limit", str(e))
+        tried, e = self.clips({9222}, first=0, err="Gemini sent no video within 15 minutes")
+        self.assertEqual(tried, [9222])  # not a limit: no switch
+
+    def test_both_at_the_limit_the_story_waits_and_goes_on_told_once(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
+        (home / "config.json").write_text(json.dumps({"gemini_models": ["m"]}))
+        (home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {}}))
+
+        def limited(*a):
+            raise S.M.MythError("Gemini video limit: the input area is locked")
+        fake = types.SimpleNamespace(make=limited)
+        self.assertIn("⏳", autopost._cmd_story("", home, home, story=fake))
+        autopost._cmd_story("", home, home, story=fake)
+        state = autopost.load_state(home)
+        self.assertEqual(len(state["bot_events"]), 1)  # told once
+        retry = autopost._parse(state["story_retry"])
+        spawned, st = [], {"story_retry": state["story_retry"]}
+        autopost._story_step(st, {}, retry - autopost.timedelta(minutes=1), spawned.append)
+        autopost._story_step(st, {}, retry + autopost.timedelta(minutes=1), spawned.append)
+        autopost._story_step(st, {}, retry + autopost.timedelta(minutes=2), spawned.append)
+        self.assertEqual(spawned, [["story"]])  # after the reset, once (the next look 2 hours later)
+        fake = types.SimpleNamespace(make=lambda *a: {"name": "n", "video": "v"}, send_video=lambda *a: None)
+        self.assertEqual(autopost._cmd_story("", home, home, story=fake), "Story video sent on Telegram.")
+        self.assertNotIn("story_retry", autopost.load_state(home))
 
 
 if __name__ == "__main__":

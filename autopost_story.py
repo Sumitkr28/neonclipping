@@ -14,7 +14,6 @@ import autopost_myth as M
 import autopost_studio
 import encoders
 
-PORT, PROFILE = 9223, r"D:\DevCache\chrome-gemini2"  # the second Gemini account: its own daily limits
 SCENES = 5  # Gemini's clips are ~10 s: 50 s (user, 11 Dec: was 30 s)
 ENDING_SECONDS = 4.5
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -190,21 +189,12 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
     else:
         story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
         (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
-    page = None
-    if video_fn is None:
-        autopost_studio.ensure_chrome(PORT, profile=PROFILE)
-        page = M.Tab(PORT)
-    try:
-        clips = [run / f"scene_{n + 1}.mp4" for n in range(SCENES)]
-        for n, c in enumerate(clips):
-            if not c.exists():
-                (video_fn or (lambda p, o: M.gemini_clip(p, o, page=page)))(clip_prompt(story, n), c)
-        joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
-        video = _caption(run, joined, story["ending"])
-    finally:
-        if page is not None:
-            page.close()
-            autopost_studio.close_chrome(PORT)  # user: close the browser when the task is done
+    clips = [run / f"scene_{n + 1}.mp4" for n in range(SCENES)]
+    for n, c in enumerate(clips):
+        if not c.exists():  # the second account first, then the main one (user, 11 Dec: use both)
+            (video_fn or (lambda p, o: M.clip_any(p, o, first=1)))(clip_prompt(story, n), c)
+    joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
+    video = _caption(run, joined, story["ending"])
     thumb = None
     try:  # the thumbnail can be drawn again at /schedule: never lose the video over it
         thumb = _jpg((image_fn or draw)(thumb_prompt(story), run / "thumb.png"))

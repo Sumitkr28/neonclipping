@@ -39,6 +39,10 @@ WAIT_VIDEO = 900  # seconds per clip: Gemini says it can take a few minutes
 POLL = 10
 PROGRESS = re.compile(r"generating your video|take a few minutes|check back|video is ready", re.I)  # as seen 2026-11
 LIMIT_WORDS = re.compile(r"limit|quota|try again (later|tomorrow|in)|come back (later|tomorrow)|upgrade", re.I)
+# 11 Dec: at its video limit the account greys out the whole input area, with no "limit" words anywhere
+LOCKED = "!!document.querySelector('fieldset[disabled]')"
+# user (11 Dec): use both Gemini accounts: the main one first for mythology, the second first for stories
+ACCOUNTS = ((9222, r"D:\DevCache\chrome-studio"), (9223, r"D:\DevCache\chrome-gemini2"))
 
 _S = {"type": "STRING"}
 STORY_SCHEMA = {"type": "OBJECT", "required": ["episode", "title", "description", "hashtags", "characters", "scenes",
@@ -388,6 +392,8 @@ def _ready(page, sleep) -> dict:
         sleep(1)
     s = page.eval(STATE) or {}
     if "Portrait" not in (s.get("aspect") or ""):
+        if page.eval(LOCKED):
+            raise MythError("Gemini video limit: the input area is locked")
         raise MythError(f"could not switch Gemini to Portrait (button says {s.get('aspect')!r})")
     if s.get("format") and "Video" not in s["format"]:
         page.eval(CLICK_LABEL, "^Format")
@@ -497,6 +503,8 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
         if "Portrait" not in (s.get("aspect") or ""):
             raise MythError("Gemini lost the Portrait setting before submitting")
         if not page.eval(TYPE_BOX):
+            if page.eval(LOCKED):
+                raise MythError("Gemini video limit: the input area is locked")
             raise MythError("could not focus Gemini's prompt box")
         page.send("Input.insertText", text=prompt)
         sleep(1)
@@ -537,6 +545,29 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
     finally:
         if own:
             page.close()
+
+
+def clip_any(prompt: str, out: Path, first: int = 0) -> Path:
+    """gemini_clip on ACCOUNTS[first]; at its video limit, on the other account (user, 11 Dec). Both at the
+    limit: the last limit error (the caller waits for the reset; clips already made are kept)."""
+    err = None
+    for port, profile in ACCOUNTS[first:] + ACCOUNTS[:first]:
+        page = None
+        try:
+            autopost_studio.ensure_chrome(port, profile=profile)
+            page = Tab(port)
+            return gemini_clip(prompt, out, page=page)
+        except MythError as e:
+            if not LIMIT_WORDS.search(str(e)):
+                raise
+            err = e
+        except (autopost_studio.StudioError, OSError) as e:
+            raise MythError(f"the Gemini Chrome is not reachable: {e}") from None
+        finally:
+            if page is not None:
+                page.close()
+            autopost_studio.close_chrome(port)  # user: no browser left open
+    raise err
 
 
 # ---------- 3. narration ----------
@@ -694,7 +725,7 @@ def make_daily_short(home: Path, data: Path, models: list[str], *, story_fn=None
     run = _pending(root) or root / time.strftime("%Y%m%d-%H%M%S")
     run.mkdir(exist_ok=True)
     story_file = run / "story.json"
-    video_fn = video_fn or gemini_clip
+    video_fn = video_fn or clip_any  # main account first, then the second (user, 11 Dec)
     tts_fn = tts_fn or (lambda text, out: gemini_tts(home, text, out))
     try:
         if story_file.exists():
