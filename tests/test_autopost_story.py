@@ -104,6 +104,8 @@ class Flow(unittest.TestCase):
         self.assertTrue(body["snippet"]["description"].startswith("She chose love."))
         self.assertEqual(body["status"]["privacyStatus"], "private")
         self.assertEqual(body["status"]["publishAt"], "2026-12-11T13:45:00Z")  # 19:15 IST
+        self.assertTrue(body["status"]["containsSyntheticMedia"])  # user (11 Dec): AI = Yes on this channel
+        self.assertEqual((body["snippet"]["defaultLanguage"], body["snippet"]["defaultAudioLanguage"]), ("hi", "hi"))
         self.assertEqual(calls["thumb"], "prCSUJUCosA")
         self.assertIn("thumbnail", msg)
         self.assertFalse(out["video"].exists())  # on YouTube now: the local copy is freed

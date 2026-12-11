@@ -270,13 +270,12 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     sn, st = items[0]["snippet"], items[0]["status"]
     fixed = root / "description.txt"  # user (11 Dec): the same description on every video, no change
     desc = fixed.read_text(encoding="utf-8").strip() if fixed.exists() else rec["description"]
+    # user (11 Dec): the video's and the title/description's language are Hindi (not English), and the AI
+    # ("altered or synthetic content") option is Yes on this channel
     snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": desc,
-               "tags": sn.get("tags") or []}
-    for k in ("defaultLanguage", "defaultAudioLanguage"):
-        if sn.get(k):
-            snippet[k] = sn[k]
+               "tags": sn.get("tags") or [], "defaultLanguage": "hi", "defaultAudioLanguage": "hi"}
     status = {"privacyStatus": "private", "selfDeclaredMadeForKids": bool(st.get("selfDeclaredMadeForKids")),
-              "publishAt": at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+              "publishAt": at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "containsSyntheticMedia": True}
     svc.videos().update(part="snippet,status", body={"id": vid, "snippet": snippet, "status": status}).execute()
     thumb = root / rec["run"] / "thumb.jpg"
     note = ""
