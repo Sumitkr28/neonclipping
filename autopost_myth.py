@@ -416,7 +416,7 @@ def _open_gemini(page, sleep=time.sleep, tries: int = 6) -> None:
     raise MythError("could not focus Gemini's prompt box (signed out?)")
 
 
-def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = 180) -> Path:
+def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = 300) -> Path:
     """Have the user's Gemini app (AI Pro) draw one image for `prompt` and save it as PNG at `out` (user, 25 Nov:
     thumbnails from the Gemini app, 9:16, like the mythology videos). About 15-20 s per image."""
     own = page is None
