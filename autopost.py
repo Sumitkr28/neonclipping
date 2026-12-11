@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("NEONCLIPPING_DATA_DIR", str(ROOT / "data")))
 HOME = DATA / "autopost"
 MYTH_HOME = HOME / "mythology"  # second YouTube login: the mythology channel
+STORY_HOME = HOME / "story"  # third YouTube login: the story channel (user, 11 Dec)
 ET = ZoneInfo("America/New_York")
 IST = ZoneInfo("Asia/Kolkata")
 UTC = timezone.utc
@@ -64,6 +65,7 @@ DEFAULT_CONFIG = {
     "min_score": 0,
     "rate_clips": False,  # the boring check: Gemini watches each finished clip; under min_clip_score is never posted
     "min_clip_score": 7,
+    "story_daily": "",  # IST time ("12:00") a story video is made and sent on Telegram each day (user, 11 Dec)
     "dub": False,  # user (10 Dec): a non-English streamer's clips get an English voice (autopost_dub) before posting
     "review": True,
     "youtube_enabled": True,
@@ -2424,6 +2426,12 @@ def myth_target(state: dict, config: dict, now: datetime):
     return None
 
 
+# user (11 Dec): a good font, not plain simple yellow words
+FONT = ("Huge bold Hindi title lettering in a stylish decorative display font, 3D, glowing molten gold and fiery "
+        "orange gradient with a dark outline, outer glow and sparks, like a blockbuster movie title (not plain flat "
+        "yellow)")
+
+
 def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
     """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec). With the
     story's thumb_scene and thumb_text (user, 10 Dec: like the 11 Dec Hanuman vs Lankini 'एक मुक्का!' one): the
@@ -2431,14 +2439,14 @@ def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
     if scene and text:
         return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story. "
                 "Photorealistic, cinematic epic movie-poster look, dramatic lighting, very high contrast, rich saturated "
-                f"colours. {scene.strip()} Big bold yellow Hindi text with a thick black outline at the top, spelled "
+                f"colours. {scene.strip()} {FONT} at the top, spelled "
                 f"exactly: '{text.strip()}'. Reverent and devotional, true to traditional iconography, no gore. "
                 "No other text, no logo, no watermark.")
     question = (title.split("?")[0] + "?") if "?" in title else title.split("!")[0]
     story = re.sub(r"#\S+", "", title.split("?")[-1] if "?" in title else title).strip(" 😱🏹🚩🤯🔥")
     return ("Vertical 9:16 YouTube Shorts thumbnail for a Hindi Hindu-mythology story. Cinematic, photorealistic "
             f"devotional art with a divine glow: a dramatic close-up of the deity of this story ({story}), true to "
-            "traditional iconography, reverent. Big bold yellow Hindi text with a thick black outline across the top, "
+            f"traditional iconography, reverent. {FONT} across the top, "
             f"spelled exactly: '{question.strip()}'. High contrast and eye-catching. No other text.")
 
 
@@ -2529,6 +2537,47 @@ def myth_description(title: str, story: str, tags: list[str]) -> str:
     """The user's description layout for every mythology Short (29 Nov)."""
     head = "\n".join(x for x in (f"{title} Hindu Mythology", story.strip(), " ".join("#" + t for t in tags)) if x)
     return f"🔱 Welcome to your destination for Hindu Mythology Shorts.\n\n{head}\n\n{MYTH_FOOTER}"
+
+
+def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
+    """Once a day at config story_daily (IST), a story video is made and sent on Telegram (user, 11 Dec)."""
+    at, ist = config.get("story_daily"), now.astimezone(IST)
+    if not at or state.get("story_last") == ist.date().isoformat() or ist.strftime("%H:%M") < at:
+        return
+    state["story_last"] = ist.date().isoformat()
+    (spawn or _spawn)(["story"])
+
+
+def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None) -> str:
+    """Make a story video and send it to the user's Telegram (they upload it from the phone)."""
+    S = story or __import__("autopost_story")
+    try:
+        out = S.make(home, data, load_config(home)["gemini_models"], idea)
+    except Exception as e:
+        msg = f"❌ Story video failed: {e}"[:300]
+    else:
+        try:
+            S.send_video(home, load_state(home).get("tg_chat"), out["video"],
+                         f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
+                         "then send me:\n/schedule <its link> [time, default 19:00 IST]")
+            msg = ""
+        except Exception as e:
+            msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
+    if msg:
+        _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "story", "text": msg}))
+    return msg or "Story video sent on Telegram."
+
+
+def _cmd_schedule(link: str, when: str = "", home: Path = HOME, data: Path = DATA, story=None) -> str:
+    S = story or __import__("autopost_story")
+    try:
+        msg = S.schedule(STORY_HOME, data, link, datetime.now(UTC), when)
+    except autopost_youtube.AuthError:
+        msg = "❌ The story channel is not signed in yet: run  autopost.py connect-story  on the laptop."
+    except Exception as e:
+        msg = f"❌ Could not schedule it: {e}"[:300]
+    _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "story", "text": msg}))
+    return msg
 
 
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
@@ -2726,6 +2775,15 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
             return True, f"Approved {args[0]}. Its clips will post automatically."
         if cmd == "skip":
             return _cmd_skip(state, args[0], now, yt, home, log, fb, data)
+        if cmd == "story":  # user (11 Dec): a 30 s silent story video, sent on Telegram
+            state["story_last"] = now.astimezone(IST).date().isoformat()
+            _spawn(["story", " ".join(args)] if args else ["story"])
+            return True, "🎬 Making a 30-second story video in your second Gemini account. It comes here in ~20 min."
+        if cmd == "schedule":
+            if not args or "youtu" not in args[0]:
+                return True, "Usage: /schedule <YouTube link> [time, e.g. 19:00]"
+            _spawn(["schedule", *args[:2]])
+            return True, "⏳ Adding the description and thumbnail, then scheduling it."
     except (KeyError, IndexError):
         return True, f"Unknown job or clip: {args[0] if args else ''}"
     except Exception as e:
@@ -2795,6 +2853,8 @@ def apply_sync_response(state: dict, config: dict, resp: dict, now: datetime, yt
             ok = ok and not critical
             log(f"Bot response: {name} not applied: {e!r}")
 
+    if isinstance(resp, dict) and resp.get("chat_id"):  # the story video goes to this chat (user, 11 Dec)
+        state["tg_chat"] = resp["chat_id"]
     acks = _acks(state)
 
     def ig_result(r):
@@ -2977,6 +3037,7 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             _myth_thumb_step(state, config, home, data, log)
         except Exception as e:
             log(f"Mythology step failed: {e!r}")
+        _story_step(state, config, now)
         if state.get("live"):  # watching a live stream: keep its clips, finish it when it ends
             try:
                 import autopost_live
@@ -3429,6 +3490,9 @@ HELP = """usage: autopost.py <command>
   keep-list               clip files that must not be deleted
   connect-youtube         sign in to YouTube (needs data/autopost/client_secret.json)
   connect-mythology       sign in the mythology channel (a second YouTube login)
+  connect-story           sign in the story channel (a third YouTube login)
+  story [idea]            make a 30 s silent story video and send it on Telegram
+  schedule <link> [time]  add description + thumbnail to the uploaded story video and schedule it
   connect-instagram <token>
                           token = long-lived Facebook user access token from Graph API
                           Explorer, extended in the Access Token Debugger. Grant: pages_show_list,
@@ -3441,7 +3505,8 @@ HELP = """usage: autopost.py <command>
 
 ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1, "live": 1, "livestop": 0, "myth": 0,
         "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0, "connect-mythology": 0,
-        "install-task": 0, "connect-telegram": 0}
+        "install-task": 0, "connect-telegram": 0,
+        "connect-story": 0, "story": (0, 1), "schedule": (1, 2)}  # a tuple: optional last argument
 
 
 def _repush_secrets() -> None:
@@ -3454,6 +3519,13 @@ def _repush_secrets() -> None:
 
 
 def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
+    if cmd == "story":
+        with doing("🎬 Making a story video in your second Gemini account"):
+            print(_cmd_story(" ".join(args)))
+        return 0
+    if cmd == "schedule":
+        print(_cmd_schedule(args[0], args[1] if len(args) > 1 else ""))
+        return 0
     if cmd == "myth":
         with doing("🎬 Making the next mythology Short in your Gemini app"):
             print(_cmd_myth())
@@ -3509,6 +3581,10 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     elif cmd == "connect-youtube":
         print(f"Connected to YouTube channel: {autopost_youtube.connect(HOME)}")
         _repush_secrets()
+    elif cmd == "connect-story":  # the story channel (user, 11 Dec): its own login folder
+        STORY_HOME.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HOME / "client_secret.json", STORY_HOME / "client_secret.json")
+        print(f"Connected the story channel: {autopost_youtube.connect(STORY_HOME)}")
     elif cmd == "connect-mythology":  # the second channel (mythology) has its own login folder
         MYTH_HOME.mkdir(parents=True, exist_ok=True)
         shutil.copy(HOME / "client_secret.json", MYTH_HOME / "client_secret.json")
@@ -3535,7 +3611,8 @@ def main(argv: list[str]) -> int:
         if not campaign:
             print(HELP)
             return 2
-    if ARGS.get(cmd) != len(args):
+    want = ARGS.get(cmd)
+    if not (len(args) in want if isinstance(want, tuple) else want == len(args)):
         print(HELP)
         return 2
     try:

@@ -91,6 +91,7 @@ export async function handleSync(env, body, now, deps = { youtube: youtubeMod, f
     commands, ig_results: results, fb_reupload, paused,
     held: await getJSON(env, KEYS.held, []),
     reschedule,
+    chat_id: await getJSON(env, KEYS.chat_id, null), // the laptop sends story videos to this chat (user, 11 Dec)
   };
 }
 

@@ -21,7 +21,7 @@ import autopost_gemini as G
 import autopost_studio
 import encoders
 
-SCENES = 6  # ~60 s (user, 3 Dec; Studio: every mythology Short over 1,000 views was 51-61 s, no 31-41 s one took off)
+SCENES = 3  # ~30 s (user, 11 Dec: 30 s only, a strong 3-second hook; was 6 / ~60 s from 3 Dec)
 TITLE_MAX = 70  # asked for ~60
 RECENT = 80  # past episodes shown to Gemini
 PAD = 1.5  # seconds of picture after each narration line (user, 4 Dec: 1-2 s of quiet is fine)
@@ -101,7 +101,7 @@ def too_close(title: str, past: list[str]) -> bool:
 
 def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str = "") -> str:
     return "\n".join([
-        "You write one ~60-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        "You write one ~30-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
         *([f"Tell THIS story (YouTube Studio suggested it for this channel's viewers): {idea}"] if idea else []),
         *([f"The MAIN character of this episode is {hero}: pick a story centred on {hero}."] if hero else []),
         *(["These stories are already on the channel; never retell any of them, pick a different story: "
@@ -115,12 +115,13 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "she grows huge, he grows bigger, then shrinks, enters her mouth and comes out, and she blesses him.",
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
-        f"Exactly {SCENES} scenes, one continuous story: 1) the viewer is INSIDE the danger from the first second "
-        "(no question, no 'क्या आप जानते हैं', no spoiler); 2) it gets worse or a first attempt fails; 3) the danger "
-        "peaks; 4) the miraculous turning point; 5) the hero's victory or blessing; 6) the ending: the story's "
-        "lesson in one line, then a devotional line asking viewers to comment, e.g. 'कमेंट में जय बजरंगबली लिखें!', "
-        "'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
-        "Exactly one scene (the 2nd or the 3rd) is a character speaking in their own voice: a threat, challenge, "
+        # user (11 Dec): the channel gets no views: a hook in the first 3 seconds so people stop scrolling
+        f"Exactly {SCENES} scenes, one continuous story: 1) the HOOK: from the very first second the viewer is "
+        "INSIDE the most dramatic moment, the danger or clash already happening, with a shocking first line (no "
+        "question, no 'क्या आप जानते हैं', no slow intro, no spoiler); 2) the miraculous turning point; 3) the hero's "
+        "victory or blessing, the story's lesson in one line, then a devotional line asking viewers to comment, e.g. "
+        "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
+        "Exactly one scene (the 1st or the 2nd) is a character speaking in their own voice: a threat, challenge, "
         "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
         "Every scene shows a big visual change: a transformation, a giant form, a flight, a clash, divine light.",
         "Fields:",
@@ -212,7 +213,10 @@ def clip_prompt(story: dict, scene: dict) -> str:
              "of this line clearly and completely, filling the whole clip without pauses" if who.lower() == "narrator" else
              f"{who} speaks this line in their own powerful voice, on screen, every word clear and complete")
     # the video model subtitles spoken lines on its own: "no subtitles" first, right after the line, and in the style
-    return (f"No subtitles.\n{scene['video']}\nCharacters: {story['characters']}\n"
+    first = (story.get("scenes") or [None])[0] is scene
+    hook = ("The first 3 seconds are the hook: open mid-action on the most dramatic shot (a sudden giant form, a "
+            "clash, a divine flash), fast push-in, no slow intro.\n" if first else "")
+    return (f"No subtitles.\n{hook}{scene['video']}\nCharacters: {story['characters']}\n"
             f"Audio: {'a temple bell and a conch (shankh) ring in the first second; ' if (story.get('scenes') or [None])[0] is scene else ''}"
             f"from the very first second, {voice}, over a soft bansuri flute and tanpura bed and the scene's sound "
             f"effects: \"{line}\" (no subtitles)\n"
@@ -237,7 +241,7 @@ def _cut(clip: Path, duration: float) -> float:
     return min(duration, end + PAD) if end and end + PAD >= 3 else duration
 
 
-def join(run: Path, clips: list[Path]) -> Path:
+def join(run: Path, clips: list[Path], trim: bool = True) -> Path:
     """final.mp4: the Gemini clips one after another, nothing added (user's choice). Re-encoded only so clips of
     slightly different formats join cleanly; the size stays the clips' own (vertical)."""
     inputs = []
@@ -246,7 +250,7 @@ def join(run: Path, clips: list[Path]) -> Path:
     info = _probe(clips[0])
     w, h = info.get("width") or 720, info.get("height") or 1280
     probes = [_probe(c) for c in clips]
-    cuts = [_cut(c, p["duration"]) if p["audio"] else p["duration"] for c, p in zip(clips, probes)]
+    cuts = [_cut(c, p["duration"]) if p["audio"] and trim else p["duration"] for c, p in zip(clips, probes)]
     chains = [f"[{n}:v]trim=end={cuts[n]:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,"
               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{n}]" for n in range(len(clips))]
     for n, p in enumerate(probes):  # a silent clip gets silence of its own length, the others keep their sound

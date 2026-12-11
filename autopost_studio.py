@@ -40,12 +40,13 @@ def _port_open(port: int) -> bool:
         return False
 
 
-def ensure_chrome(port: int = PORT, launch=subprocess.Popen) -> None:
-    """Start the Studio Chrome (minimised, its own D: profile) when it is not running."""
+def ensure_chrome(port: int = PORT, launch=subprocess.Popen, profile: str = PROFILE) -> None:
+    """Start the Studio Chrome (minimised, its own D: profile) when it is not running. The story channel uses the
+    second Gemini account's Chrome (port 9223, its own profile)."""
     if _port_open(port):
         return
     launch([CHROME, f"--remote-debugging-port={port}", "--remote-allow-origins=http://127.0.0.1",
-            f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check",
+            f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
             "--start-minimized", "about:blank"])
     for _ in range(30):
         if _port_open(port):

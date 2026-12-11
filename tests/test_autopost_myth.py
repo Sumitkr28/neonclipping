@@ -262,7 +262,7 @@ class LikeTheHits(unittest.TestCase):
     """Studio (3 Dec): the hits were ~50-60 s scenes titled 'जब ...!', with a character speaking; questions flopped."""
 
     def test_question_titles_are_refused_and_a_character_can_speak(self):
-        self.assertEqual(M.SCENES, 6)  # ~60 s (user, 3 Dec)
+        self.assertEqual(M.SCENES, 3)  # ~30 s (user, 11 Dec)
         with self.assertRaises(ValueError):
             M.parse_story(story_answer(title="गणेश जी ने कैसे जीत लिया ब्रह्मांड? 😱 Lord Ganesha"))
         a = story_answer(); a["scenes"][1]["speaker"] = "Surasa"

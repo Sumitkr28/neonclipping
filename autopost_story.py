@@ -1,0 +1,278 @@
+"""The story channel (user, 11 Dec): a 30-second silent AI story Short (realistic, emotional Indian stories like the
+channel's hits), made in the user's second Gemini account and sent to them on Telegram. They upload it unlisted from
+the phone with their own title; /schedule <link> then adds the description and a picture-only thumbnail and
+schedules it. Nothing here uploads a video."""
+import json
+import re
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import autopost_gemini as G
+import autopost_myth as M
+import autopost_studio
+import encoders
+
+PORT, PROFILE = 9223, r"D:\DevCache\chrome-gemini2"  # the second Gemini account: its own daily limits
+SCENES = 3  # Gemini's clips are ~10 s: 30 s (user)
+ENDING_SECONDS = 4.5
+IST = timezone(timedelta(hours=5, minutes=30))
+SLOT_IST = "19:00"  # Indian evening, when /schedule names no time
+TAGS = "#mhacommunity #montagem #storytelling #storytime #humanity"  # the channel's own hashtags
+
+_S = {"type": "STRING"}
+SCHEMA = {"type": "OBJECT", "required": ["name", "characters", "scenes", "ending", "description", "thumb_scene"],
+          "properties": {"name": _S, "characters": _S, "ending": _S, "description": _S, "thumb_scene": _S,
+                         "scenes": {"type": "ARRAY", "items": _S}}}
+STYLE = ("Vertical 9:16 portrait video, photorealistic and cinematic like a real Indian film: natural warm light, "
+         "shallow depth of field, real emotions on the faces, smooth gentle camera moves. No text, no captions, no "
+         "subtitles, no letters anywhere on screen, no watermark.")
+SILENT = ("Audio: only the scene's natural sounds. No dialogue, no speech, no voices, no talking, no whispering, "
+          "no singing, no narration and no music.")
+
+
+class StoryError(Exception):
+    pass
+
+
+def story_prompt(past: list[str], idea: str = "") -> str:
+    return "\n".join([
+        "You write one 30-second SILENT YouTube Short for an Indian AI story channel: realistic, emotional stories "
+        "about love, family, kindness and respect that make people cry or smile.",
+        # user (11 Dec): "this type of ai video" (youtube.com/shorts/prCSUJUCosA)
+        "Like the channel's favourite: at a village wedding at dusk the bride walks past the costly wedding cake, "
+        "makes her late grandmother's laddoos herself, places one before the grandmother's garlanded photo and the "
+        "groom joins her; ending: 'She didn't want an expensive celebration. She wanted her grandmother's love to be "
+        "part of it.'",
+        *([f"Theme: {idea}"] if idea else ["Theme: an Indian wedding or family moment with an emotional twist."]),
+        "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
+        "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
+        "music, only natural sounds.",
+        f"Exactly {SCENES} scenes of 10 seconds, one continuous story with the same characters: 1) the hook: the "
+        "first 3 seconds already show something surprising or touching that makes people stop scrolling, no slow "
+        "intro; 2) the turn: the emotional twist; 3) the payoff: the moment that makes people cry or smile.",
+        "Fields:",
+        "- name: short English name of the story.",
+        "- characters: one English paragraph with the fixed look of EVERY character (age, face, skin tone, hair, "
+        "clothes and their colours, jewellery), so each looks the same in every clip. It is added to every clip.",
+        "- scenes: 3 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
+        "the camera movement, the lighting and the natural sounds heard (bangles, footsteps, rain, a temple bell, a "
+        "pressure cooker). Name the characters.",
+        "- ending: one or two short, simple English sentences shown as a caption at the very end: the story's heart.",
+        "- description: 2 short English lines for the YouTube description that make people feel the story and ask "
+        "them to comment. No hashtags.",
+        "- thumb_scene: one English sentence for a thumbnail picture WITHOUT any words: the story's most emotional "
+        "or curious moment, faces large and close to the camera.",
+        "Reply with JSON only."])
+
+
+def parse_story(a: dict) -> dict:
+    scenes = [s.strip() for s in a.get("scenes") or [] if str(s).strip()]
+    if len(scenes) != SCENES:
+        raise ValueError(f"the story has {len(scenes)} scenes, not {SCENES}")
+    out = {k: str(a.get(k) or "").strip() for k in ("name", "characters", "ending", "description", "thumb_scene")}
+    if not all(out.values()):
+        raise ValueError("the story is missing a field")
+    return {**out, "scenes": scenes}
+
+
+def write_story(home: Path, models: list[str], past: list[str], idea: str = "", http=None) -> dict:
+    return G._run(home, story_prompt(past, idea), models, http, schema=SCHEMA, timeout=120, parse=parse_story)[0]
+
+
+def clip_prompt(story: dict, n: int) -> str:
+    hook = ("The first 3 seconds already show the most surprising or touching moment: start mid-action.\n"
+            if n == 0 else "")
+    return (f"No subtitles.\n{hook}{story['scenes'][n]}\nCharacters: {story['characters']}\n{SILENT}\n{STYLE}")
+
+
+def thumb_prompt(story: dict) -> str:
+    # user (11 Dec): the story channel's thumbnail is a picture only, no words
+    return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for an emotional Indian story. "
+            f"Photorealistic, cinematic, warm light, rich colours, very eye-catching. {story['thumb_scene']} "
+            f"Characters: {story['characters']} No text, no words, no letters, no logo, no watermark.")
+
+
+def ending_ass(text: str, w: int, h: int, start: float, end: float) -> str:
+    """The story's last line as a caption over its final seconds, like the channel's hits."""
+    size = round(h * 0.034)
+    return "\n".join([
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 0", "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
+        "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
+        f"Style: End,Georgia,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,1,0,0,100,100,0,0,1,"
+        f"{max(2, size // 12)},2,2,{w // 10},{w // 10},{round(h * 0.16)},1",
+        "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+        f"Dialogue: 0,{M._stamp(start)},{M._stamp(end)},End,,0,0,0,,{{\\fad(400,0)}}{M._ass_text(text)}", ""])
+
+
+def _caption(run: Path, video: Path, text: str) -> Path:
+    info = M._probe(video)
+    d = info["duration"]
+    (run / "ending.ass").write_text(ending_ass(text, info["width"], info["height"], max(0, d - ENDING_SECONDS), d),
+                                    encoding="utf-8")
+    r = None
+    for enc in encoders.h264(cq=18, x264_preset="medium"):
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", video.name, "-vf", "ass=ending.ass", "-c:a", "copy",
+                            *enc, "-pix_fmt", "yuv420p", "-movflags", "+faststart", "story.mp4"],
+                           cwd=str(run), capture_output=True, text=True)
+        if r.returncode == 0:
+            return run / "story.mp4"
+    raise StoryError(f"ffmpeg could not add the ending line: {r.stderr.strip()[-300:]}")
+
+
+def _jpg(png: Path) -> Path:
+    out = png.with_suffix(".jpg")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(png), "-q:v", "3", str(out)], check=True,
+                   capture_output=True, timeout=60)
+    png.unlink(missing_ok=True)
+    return out
+
+
+def _sent(root: Path) -> list[dict]:
+    try:
+        return json.loads((root / "sent.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _save_sent(root: Path, sent: list[dict]) -> None:
+    (root / "sent.json").write_text(json.dumps(sent, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=None, video_fn=None,
+         image_fn=None) -> dict:
+    """One finished story video in data/story/<run>/story.mp4 (+ thumb.jpg). An unfinished run (Gemini limit,
+    a glitch) is resumed with its story and clips, so no Gemini video is wasted."""
+    root = Path(data) / "story"
+    root.mkdir(parents=True, exist_ok=True)
+    sent = _sent(root)
+    run = next((d for d in sorted(root.glob("2*")) if (d / "story.json").exists() and not (d / "story.mp4").exists()),
+               None) or root / time.strftime("%Y%m%d-%H%M%S")
+    run.mkdir(exist_ok=True)
+    if (run / "story.json").exists():
+        story = json.loads((run / "story.json").read_text(encoding="utf-8"))
+    else:
+        story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
+        (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
+    page = None
+    if video_fn is None or image_fn is None:
+        autopost_studio.ensure_chrome(PORT, profile=PROFILE)
+        page = M.Tab(PORT)
+    try:
+        clips = [run / f"scene_{n + 1}.mp4" for n in range(SCENES)]
+        for n, c in enumerate(clips):
+            if not c.exists():
+                (video_fn or (lambda p, o: M.gemini_clip(p, o, page=page)))(clip_prompt(story, n), c)
+        joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
+        video = _caption(run, joined, story["ending"])
+        thumb = None
+        try:  # the thumbnail can be drawn again at /schedule: never lose the video over it
+            thumb = _jpg((image_fn or (lambda p, o: M.gemini_image(p, o, page=page)))(thumb_prompt(story), run / "thumb.png"))
+        except Exception:
+            pass
+    finally:
+        if page is not None:
+            page.close()
+            autopost_studio.close_chrome(PORT)  # user: close the browser when the task is done
+    for p in run.iterdir():
+        if p not in (video, thumb) and p.name != "story.json":
+            p.unlink(missing_ok=True)
+    sent.append({"name": story["name"], "run": run.name, "made": datetime.now(IST).isoformat(timespec="minutes"),
+                 "description": description(story)})
+    _save_sent(root, sent)
+    return {"video": video, "thumb": thumb, "name": story["name"], "ending": story["ending"],
+            "description": description(story)}
+
+
+def description(story: dict) -> str:
+    return f"{story['description'].strip()}\n\n{TAGS} #shorts"
+
+
+def send_video(home: Path, chat, video: Path, caption: str, post=None) -> None:
+    """The finished video to the user's Telegram chat (Bot API, up to 50 MB) for them to download on the phone."""
+    token = (Path(home) / "telegram_token.txt").read_text(encoding="utf-8").strip()
+    if not chat:
+        raise StoryError("the Telegram chat is not known yet: the laptop learns it on its next bot sync")
+    import requests
+    with open(video, "rb") as f:
+        r = (post or requests.post)(f"https://api.telegram.org/bot{token}/sendVideo", timeout=300,
+                                    data={"chat_id": chat, "caption": caption[:1000], "supports_streaming": "true"},
+                                    files={"video": (video.name, f, "video/mp4")})
+    if r.status_code != 200:  # never echo the URL: it holds the bot token
+        raise StoryError(f"Telegram refused the video: HTTP {r.status_code} {r.text[:200]}")
+
+
+def video_id(link: str) -> str:
+    m = re.search(r"(?:youtu\.be/|shorts/|[?&]v=|/live/)([A-Za-z0-9_-]{11})", link)
+    if not m:
+        raise StoryError("that is not a YouTube video link")
+    return m.group(1)
+
+
+def slot(now: datetime, when: str = "") -> datetime:
+    """The next IST `when` ('19:00', '9pm', '9:30 pm'; default SLOT_IST) at least 20 minutes away."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*([ap]m)?\s*", (when or SLOT_IST).lower())
+    if not m:
+        raise StoryError(f"cannot read the time '{when}': use e.g. 19:00 or 7pm")
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3):
+        h = h % 12 + (12 if m.group(3) == "pm" else 0)
+    if h > 23 or mi > 59:
+        raise StoryError(f"cannot read the time '{when}'")
+    local = now.astimezone(IST)
+    at = local.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if at < local + timedelta(minutes=20):
+        at += timedelta(days=1)
+    return at
+
+
+def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str = "", svc=None,
+             image_fn=None) -> str:
+    """Add the newest unscheduled story's description and thumbnail to the user's unlisted upload and schedule
+    it. The user's title, tags and settings are kept; the video is never deleted or re-uploaded."""
+    import autopost_youtube as Y
+    vid, at = video_id(link), slot(now, when)
+    root = Path(data) / "story"
+    sent = _sent(root)
+    rec = next((s for s in reversed(sent) if not s.get("video_id")), None)
+    if rec is None:
+        raise StoryError("no story video is waiting to be scheduled")
+    svc = svc or Y.service(story_home)
+    items = svc.videos().list(part="snippet,status", id=vid).execute().get("items") or []
+    if not items:
+        raise StoryError("that video is not on the story channel (upload it with the story channel's account)")
+    sn, st = items[0]["snippet"], items[0]["status"]
+    snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": rec["description"],
+               "tags": sn.get("tags") or []}
+    for k in ("defaultLanguage", "defaultAudioLanguage"):
+        if sn.get(k):
+            snippet[k] = sn[k]
+    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": bool(st.get("selfDeclaredMadeForKids")),
+              "publishAt": at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    svc.videos().update(part="snippet,status", body={"id": vid, "snippet": snippet, "status": status}).execute()
+    thumb = root / rec["run"] / "thumb.jpg"
+    note = ""
+    try:
+        if not thumb.exists():
+            story = json.loads((root / rec["run"] / "story.json").read_text(encoding="utf-8"))
+            if image_fn is None:
+                autopost_studio.ensure_chrome(PORT, profile=PROFILE)
+                page = M.Tab(PORT)
+                try:
+                    _jpg(M.gemini_image(thumb_prompt(story), thumb.with_suffix(".png"), page=page))
+                finally:
+                    page.close()
+                    autopost_studio.close_chrome(PORT)
+            else:
+                _jpg(image_fn(thumb_prompt(story), thumb.with_suffix(".png")))
+        Y.set_thumbnail(story_home, vid, thumb, svc)
+    except Exception as e:
+        note = f" The thumbnail could not be set: {e}"[:200]
+    rec.update(video_id=vid, publish_at=status["publishAt"])
+    (root / rec["run"] / "story.mp4").unlink(missing_ok=True)  # on YouTube now: free the D: space
+    _save_sent(root, sent)
+    return (f"📅 '{rec['name']}' goes public {at.strftime('%a %d %b %H:%M')} IST with its description"
+            f"{'' if note else ' and thumbnail'}.{note}")

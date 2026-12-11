@@ -1,0 +1,127 @@
+"""User (11 Dec): a 30 s silent story video goes to Telegram; /schedule adds description + thumbnail and schedules."""
+import json
+import subprocess
+import tempfile
+import types
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import autopost
+import autopost_story as S
+
+STORY = {"name": "Grandma's laddoos", "characters": "Riya, 24, red saree.", "ending": "Love is the best gift.",
+         "description": "She chose love.\nWould you?", "thumb_scene": "Riya holds a laddoo before a photo.",
+         "scenes": ["Riya at the wedding.", "Riya in the kitchen.", "Riya at the photo."]}
+
+
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True, capture_output=True)
+
+
+class Prompts(unittest.TestCase):
+    def test_silent_clips_hook_first_and_a_picture_only_thumbnail(self):
+        first, second = S.clip_prompt(STORY, 0), S.clip_prompt(STORY, 1)
+        for p in (first, second):
+            self.assertIn("No dialogue, no speech, no voices", p)
+            self.assertIn("no music", p)
+            self.assertIn("Riya, 24, red saree.", p)
+        self.assertIn("first 3 seconds", first)
+        self.assertNotIn("first 3 seconds", second)
+        self.assertIn("No text, no words", S.thumb_prompt(STORY))
+        self.assertIn("Theme: village weddings", S.story_prompt(["Old story"], "village weddings"))
+        self.assertIn("Old story", S.story_prompt(["Old story"]))
+        with self.assertRaises(ValueError):
+            S.parse_story({**STORY, "scenes": ["one"]})
+
+    def test_times_and_links(self):
+        now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)  # 11:30 IST
+        self.assertEqual(S.slot(now).strftime("%d %H:%M"), "11 19:00")
+        self.assertEqual(S.slot(now, "9pm").strftime("%d %H:%M"), "11 21:00")
+        self.assertEqual(S.slot(now, "9:30 am").strftime("%d %H:%M"), "12 09:30")  # passed today: tomorrow
+        with self.assertRaises(S.StoryError):
+            S.slot(now, "soon")
+        for link in ("https://youtube.com/shorts/prCSUJUCosA?si=x", "https://youtu.be/prCSUJUCosA",
+                     "https://www.youtube.com/watch?v=prCSUJUCosA"):
+            self.assertEqual(S.video_id(link), "prCSUJUCosA")
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self):
+        def video(prompt, out):
+            ffmpeg("-f", "lavfi", "-i", "testsrc=size=180x320:rate=30:duration=2", "-f", "lavfi", "-i",
+                   "anullsrc=r=48000:cl=stereo", "-t", "2", "-c:v", "libx264", "-c:a", "aac", str(out))
+
+        def image(prompt, out):
+            ffmpeg("-f", "lavfi", "-i", "color=c=red:size=90x160", "-frames:v", "1", str(out))
+            return out
+        return S.make(self.data, self.data, ["m"], story_fn=lambda *a: STORY, video_fn=video, image_fn=image)
+
+    def test_made_scheduled_and_the_users_title_kept(self):
+        out = self.make()
+        self.assertTrue(out["video"].exists())
+        self.assertAlmostEqual(S.M._probe(out["video"])["duration"], 6, delta=0.3)  # 3 clips, none trimmed
+        self.assertTrue(out["thumb"].name == "thumb.jpg" and out["thumb"].exists())
+        calls = {}
+
+        class Req:
+            def __init__(self, r=None):
+                self.r = r
+
+            def execute(self):
+                return self.r
+
+        class Videos:
+            def list(self, part, id):
+                return Req({"items": [{"snippet": {"title": "#mhacommunity #storytime", "categoryId": "22"},
+                                       "status": {"privacyStatus": "unlisted"}}]})
+
+            def update(self, part, body):
+                calls["update"] = body
+                return Req({})
+        svc = types.SimpleNamespace(videos=Videos, thumbnails=lambda: types.SimpleNamespace(
+            set=lambda videoId, media_body: calls.setdefault("thumb", videoId) and Req()))
+        msg = S.schedule(self.data, self.data, "https://youtube.com/shorts/prCSUJUCosA",
+                         datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc), svc=svc)
+        body = calls["update"]
+        self.assertEqual(body["snippet"]["title"], "#mhacommunity #storytime")  # the user's title stays
+        self.assertTrue(body["snippet"]["description"].startswith("She chose love."))
+        self.assertEqual(body["status"]["privacyStatus"], "private")
+        self.assertEqual(body["status"]["publishAt"], "2026-12-11T13:30:00Z")  # 19:00 IST
+        self.assertEqual(calls["thumb"], "prCSUJUCosA")
+        self.assertIn("thumbnail", msg)
+        self.assertFalse(out["video"].exists())  # on YouTube now: the local copy is freed
+        with self.assertRaises(S.StoryError):  # nothing left waiting
+            S.schedule(self.data, self.data, "https://youtu.be/prCSUJUCosA", datetime.now(timezone.utc), svc=svc)
+
+    def test_sent_to_the_users_chat_only_when_known(self):
+        (self.data / "telegram_token.txt").write_text("T")
+        clip = self.data / "v.mp4"
+        clip.write_bytes(b"x")
+        with self.assertRaises(S.StoryError):
+            S.send_video(self.data, None, clip, "hi", post=lambda *a, **k: None)
+        sent = {}
+        S.send_video(self.data, 42, clip, "hi", post=lambda url, **k: sent.update(k) or types.SimpleNamespace(
+            status_code=200, text=""))
+        self.assertEqual(sent["data"]["chat_id"], 42)
+
+    def test_one_story_a_day_at_its_time(self):
+        spawned, state = [], {}
+        cfg = {"story_daily": "12:00"}
+        autopost._story_step(state, cfg, datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc), spawned.append)  # 11:30
+        autopost._story_step(state, cfg, datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc), spawned.append)  # 12:30
+        autopost._story_step(state, cfg, datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc), spawned.append)
+        self.assertEqual(spawned, [["story"]])
+        autopost._story_step({}, {}, datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc), spawned.append)  # off
+        self.assertEqual(len(spawned), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

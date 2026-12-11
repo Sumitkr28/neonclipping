@@ -15,6 +15,8 @@ const HELP = `🤖 SnipX bot
 /livestop - stop watching; the whole recording becomes clips too
 /approve <job> - approve a job
 /skip <clip id> - skip a clip (id from /queue or /clips <job>)
+/story [idea] - make a 30 s silent story video and send it here
+/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 19:00 IST)
 /top /report /earnings /views /clips /trending /ask <question>`;
 
 // built once: creating Intl formatters is expensive (10 ms CPU budget per invocation)
@@ -195,6 +197,10 @@ export async function dispatch(env, name, args, now, deps = { youtube: youtubeMo
     case "skip":
       if (!words[0]) return "Usage: /skip <clip id>";
       return skip(env, words[0]);
+    case "story": return enqueue(env, "story", a ? [a] : []);
+    case "schedule":
+      if (!/^https?:\/\/\S*youtu\S+$/.test(words[0] || "")) return "Usage: /schedule <YouTube link> [time, e.g. 19:00]";
+      return enqueue(env, "schedule", words.slice(0, 2));
   }
   const fn = deps.analysis && deps.analysis.COMMANDS && deps.analysis.COMMANDS[name];
   return fn ? fn(env, a, now) : HELP;
