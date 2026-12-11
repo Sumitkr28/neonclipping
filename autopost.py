@@ -2583,7 +2583,10 @@ def _cmd_schedule(link: str, when: str = "", home: Path = HOME, data: Path = DAT
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
     """Make the next missing mythology Short (one day ahead) and schedule it on the mythology channel."""
     config, now, began = load_config(home), now or datetime.now(UTC), time.monotonic()
-    target = myth_target(load_state(home), config, now) or (now.astimezone(IST) + timedelta(days=1)).date()
+    # made early (user, 11 Dec: "do in evening"): the next posting day, not simply tomorrow (every other day)
+    target = myth_target(load_state(home), config, now) or next(
+        d for d in ((now.astimezone(IST) + timedelta(days=k)).date() for k in range(1, 9))
+        if myth_day(config.get("mythology") or {}, d))
     day = target.isoformat()
     try:
         myth = myth or __import__("autopost_myth")

@@ -64,6 +64,22 @@ class MythStep(unittest.TestCase):
         st = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(st["myth"]["2026-11-24"]["video_id"], "VID1")
 
+    def test_made_early_it_goes_to_the_next_posting_day(self):
+        # user (11 Dec): "do in evening": on 11 Dec (posted) the next Short is for 13 Dec, not the off day 12 Dec
+        m = {**ON["mythology"], "time_ist": "07:30", "every_days": 2, "every_from": "2026-12-05"}
+        (self.home / "config.json").write_text(json.dumps({**ON, "mythology": m, "gemini_models": ["m"]}))
+        (self.home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {},
+                                                          "myth": {"2026-12-11": {"status": "uploaded"}}}))
+        video = self.home / "final.mp4"
+        video.write_bytes(b"x")
+        up = {}
+        myth = types.SimpleNamespace(make_daily_short=lambda home, data, models, **kw: {
+            "video": video, "title": "जब हनुमान जी...! 🔥", "description": "कथा", "tags": ["#hanuman"]})
+        yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(pub=pub) or "V2")
+        autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt,
+                           now=datetime(2026, 12, 11, 12, 30, tzinfo=timezone.utc))  # 18:00 IST
+        self.assertEqual(autopost._iso(up["pub"]), "2026-12-13T02:00:00Z")  # 13 Dec 07:30 IST
+
 
 if __name__ == "__main__":
     unittest.main()
