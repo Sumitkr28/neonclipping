@@ -2559,7 +2559,7 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
         try:
             S.send_video(home, load_state(home).get("tg_chat"), out["video"],
                          f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
-                         "then send me:\n/schedule <its link> [time, default 19:00 IST]")
+                         "then send me:\n/schedule <its link> [time, default 7:15 PM IST]")
             msg = ""
         except Exception as e:
             msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]

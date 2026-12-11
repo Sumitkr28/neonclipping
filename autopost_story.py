@@ -18,7 +18,7 @@ PORT, PROFILE = 9223, r"D:\DevCache\chrome-gemini2"  # the second Gemini account
 SCENES = 3  # Gemini's clips are ~10 s: 30 s (user)
 ENDING_SECONDS = 4.5
 IST = timezone(timedelta(hours=5, minutes=30))
-SLOT_IST = "19:00"  # Indian evening, when /schedule names no time
+SLOT_IST = "19:15"  # user (11 Dec): every story video goes public at 7:15 PM IST
 TAGS = "#mhacommunity #montagem #storytelling #storytime #humanity"  # the channel's own hashtags
 
 _S = {"type": "STRING"}
@@ -245,7 +245,9 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     if not items:
         raise StoryError("that video is not on the story channel (upload it with the story channel's account)")
     sn, st = items[0]["snippet"], items[0]["status"]
-    snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": rec["description"],
+    fixed = root / "description.txt"  # user (11 Dec): the same description on every video, no change
+    desc = fixed.read_text(encoding="utf-8").strip() if fixed.exists() else rec["description"]
+    snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": desc,
                "tags": sn.get("tags") or []}
     for k in ("defaultLanguage", "defaultAudioLanguage"):
         if sn.get(k):

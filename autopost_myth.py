@@ -306,7 +306,9 @@ STATE = """(() => {
   const lim = [...document.querySelectorAll('*')].find(e => e.children.length === 0 && /^Limit reached/i.test((e.innerText || '').trim()));
   return {href: location.href, signIn, dialog: dialog ? dialog.innerText.trim().slice(0, 300) : null,
           limit: lim ? (lim.parentElement || lim).innerText.trim().replace(/\\s+/g, ' ').slice(0, 120) : null,
-          box: !!document.querySelector('div[role=textbox]'), videos: !!btn(/^Deselect Videos/),
+          // the second account's newer page (11 Dec) has no Videos chip: its box says 'Describe your video'
+          box: !!document.querySelector('div[role=textbox]'),
+          videos: !!btn(/^Deselect Videos/) || /video/i.test((document.querySelector('div[role=textbox]') || {}).dataset?.placeholder || ''),
           aspect: aspect ? aspect.getAttribute('aria-label') : null,
           format: format ? (format.getAttribute('aria-label') || 'Format') : null}; })()"""
 CLICK_DIALOG = """(() => { const b = [...document.querySelectorAll('mat-dialog-container button')]

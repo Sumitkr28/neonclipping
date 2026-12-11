@@ -36,7 +36,7 @@ class Prompts(unittest.TestCase):
 
     def test_times_and_links(self):
         now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)  # 11:30 IST
-        self.assertEqual(S.slot(now).strftime("%d %H:%M"), "11 19:00")
+        self.assertEqual(S.slot(now).strftime("%d %H:%M"), "11 19:15")
         self.assertEqual(S.slot(now, "9pm").strftime("%d %H:%M"), "11 21:00")
         self.assertEqual(S.slot(now, "9:30 am").strftime("%d %H:%M"), "12 09:30")  # passed today: tomorrow
         with self.assertRaises(S.StoryError):
@@ -94,7 +94,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(body["snippet"]["title"], "#mhacommunity #storytime")  # the user's title stays
         self.assertTrue(body["snippet"]["description"].startswith("She chose love."))
         self.assertEqual(body["status"]["privacyStatus"], "private")
-        self.assertEqual(body["status"]["publishAt"], "2026-12-11T13:30:00Z")  # 19:00 IST
+        self.assertEqual(body["status"]["publishAt"], "2026-12-11T13:45:00Z")  # 19:15 IST
         self.assertEqual(calls["thumb"], "prCSUJUCosA")
         self.assertIn("thumbnail", msg)
         self.assertFalse(out["video"].exists())  # on YouTube now: the local copy is freed
