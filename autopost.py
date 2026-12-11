@@ -2349,7 +2349,12 @@ def build_sync_payload(state: dict, config: dict, home: Path, data: Path, now: d
         "disks": disk_usage(),
         "jobs": _snapshot_jobs(state, config, data, now), "doing": now_doing(state, home, data, now),
         "scheduled": scheduled, "fb_scheduled": fb_scheduled, "posts": posts, "campaigns": config.get("campaigns", []),
-        "myth_scheduled": myth_scheduled}
+        "myth_scheduled": myth_scheduled, "snipx_on": snipx_on(config)}
+    if state.get("story_update"):  # user (11 Dec): the bot tells AI Maker's news (not SnipX's while it is off)
+        waiting = json.loads((data / "story" / "sent.json").read_text(encoding="utf-8")) \
+            if (data / "story" / "sent.json").exists() else []
+        snapshot["story"] = {**state["story_update"], "waiting": [s["name"] for s in waiting if not s.get("video_id")],
+                             "limit_until": state.get("story_retry") or ""}
     plan = [{"slot_utc": slot, "container_id": e["container_id"], "clip": e["clip"], "title": e.get("title", "")}
             for slot, e in state.get("ig_prepared", {}).items()]
     acks = _acks(state)
@@ -2540,6 +2545,17 @@ def myth_description(title: str, story: str, tags: list[str]) -> str:
     return f"🔱 Welcome to your destination for Hindu Mythology Shorts.\n\n{head}\n\n{MYTH_FOOTER}"
 
 
+def snipx_on(config: dict) -> bool:
+    return bool(config.get("youtube_enabled") or config.get("instagram_enabled"))
+
+
+def _story_update(state: dict, now: datetime, data: Path = DATA) -> None:
+    """The AI Maker channel's numbers for the bot's daily summary, read every 2 hours (user, 11 Dec)."""
+    old = state.get("story_update") or {}
+    if (STORY_HOME / "youtube_token.json").exists() and (not old.get("at") or now - _parse(old["at"]) >= timedelta(hours=2)):
+        state["story_update"] = {**__import__("autopost_story").channel_update(STORY_HOME, data), "at": _iso(now)}
+
+
 def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
     """Once a day at config story_daily (IST), a story video is made and sent on Telegram (user, 11 Dec)."""
     at, ist = config.get("story_daily"), now.astimezone(IST)
@@ -2576,7 +2592,7 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
         try:
             S.send_video(home, load_state(home).get("tg_chat"), out["video"],
                          f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
-                         "then send me:\n/schedule <its link> [time, default 7:15 PM IST]")
+                         "then send me:\n/schedule <its link> [time, default 8 AM IST]")
             msg = ""
         except Exception as e:
             msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
@@ -3051,7 +3067,7 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
             lines.extend(rate_clips(state, config, data, home, gemini))
         except Exception as e:
             log(f"Boring check step failed: {e!r}")
-        if bot_configured(home):
+        if bot_configured(home) and snipx_on(config):  # user (11 Dec): no SnipX news while its posting is off
             try:
                 _clips_ready_events(state, config, data, home, events)
             except Exception as e:
@@ -3062,6 +3078,10 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
         except Exception as e:
             log(f"Mythology step failed: {e!r}")
         _story_step(state, config, now)
+        try:
+            _story_update(state, now, data)
+        except Exception as e:
+            log(f"AI Maker channel numbers not read: {e!r}")
         if state.get("live"):  # watching a live stream: keep its clips, finish it when it ends
             try:
                 import autopost_live

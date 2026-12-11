@@ -17,7 +17,7 @@ import encoders
 SCENES = 5  # Gemini's clips are ~10 s: 50 s (user, 11 Dec: was 30 s)
 ENDING_SECONDS = 4.5
 IST = timezone(timedelta(hours=5, minutes=30))
-SLOT_IST = "19:15"  # user (11 Dec): every story video goes public at 7:15 PM IST
+SLOT_IST = "08:00"  # user (11 Dec): every story video goes public at 8 AM IST (was 7:15 PM)
 TAGS = "#mhacommunity #montagem #storytelling #storytime #humanity"  # the channel's own hashtags
 
 _S = {"type": "STRING"}
@@ -226,6 +226,23 @@ def send_video(home: Path, chat, video: Path, caption: str, post=None) -> None:
                                     files={"video": (video.name, f, "video/mp4")})
     if r.status_code != 200:  # never echo the URL: it holds the bot token
         raise StoryError(f"Telegram refused the video: HTTP {r.status_code} {r.text[:200]}")
+
+
+def channel_update(story_home: Path, data: Path, svc=None) -> dict:
+    """The AI Maker channel for the bot's daily summary (user, 11 Dec): subscribers, views, its newest 5 Shorts."""
+    import autopost_youtube as Y
+    svc = svc or Y.service(story_home)
+    ch = svc.channels().list(part="statistics,contentDetails", mine=True).execute()["items"][0]
+    items = svc.playlistItems().list(part="contentDetails", maxResults=5,
+                                     playlistId=ch["contentDetails"]["relatedPlaylists"]["uploads"]).execute()
+    ids = [i["contentDetails"]["videoId"] for i in items.get("items") or []]
+    vids = (svc.videos().list(part="snippet,statistics,status", id=",".join(ids)).execute().get("items") or []) if ids else []
+    names = {s["video_id"]: s["name"] for s in _sent(Path(data) / "story") if s.get("video_id")}
+    n = lambda d, k: int(d.get(k) or 0)  # noqa: E731
+    return {"subs": n(ch["statistics"], "subscriberCount"), "views": n(ch["statistics"], "viewCount"),
+            "videos": [{"name": names.get(v["id"]) or f"Short of {v['snippet']['publishedAt'][:10]}",
+                        "views": n(v["statistics"], "viewCount"), "publish_at": v["status"].get("publishAt", "")}
+                       for v in vids]}
 
 
 def video_id(link: str) -> str:

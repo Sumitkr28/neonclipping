@@ -268,3 +268,19 @@ test("test_views_list_only_today_and_yesterday", async () => {
   assert.match(v, /1\. Fresh - 5 views/);
   assert.doesNotMatch(v, /Old one/);
 });
+
+test("test_summary_shows_ai_maker_and_no_snipx_while_its_posting_is_off", async () => {  // user, 11 Dec
+  const e = mkEnv();
+  const story = { subs: 120, views: 5400, waiting: ["The Father's Red Thread"], limit_until: "",
+    videos: [{ name: "Tailor", views: 0, publish_at: "2026-11-23T02:30:00Z" }, { name: "Chair", views: 812, publish_at: "" }] };
+  await put(e, "snapshot", { snipx_on: false, story, posts: [], youtube: { backlog_until: "2026-11-22T10:00:00Z" } });
+  await put(e, "last_sync", "2026-11-21T00:00:00Z");  // laptop silent for long: SnipX would alert
+  globalThis.fetch = fakeFetch();
+  const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
+  assert.equal(sent.length, 1);  // only the summary: no Reel/backlog alerts
+  assert.match(sent[0], /🎬 AI Maker: 120 subscribers · 5400 views/);
+  assert.match(sent[0], /• Tailor: goes public 11-23 08:00 IST/);
+  assert.match(sent[0], /• Chair: 812 views/);
+  assert.match(sent[0], /Waiting for your \/schedule: The Father's Red Thread/);
+  assert.doesNotMatch(sent[0], /Reels ready|YouTube backlog|Instagram|Posts today/);
+});

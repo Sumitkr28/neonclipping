@@ -68,7 +68,7 @@ const brief = (t) => { const s = String(t || "").replace(/\s*#\S+/g, "").trim();
 // user: only today's and yesterday's videos (India days), not the whole week
 export const twoDays = (now) => { const d = new Set([istDay(now), istDay(now - DAY)]); return (at) => !!at && d.has(istDay(at)); };
 
-export function perVideo(posts, now, fb = false, max = 8, keep = () => true) {
+export function perVideo(posts, now, fb = false, max = 8, keep = () => true, ig = true) {
   const out = (at) => (!at || new Date(at) <= now) && keep(at);  // scheduled (not public yet) or older: left out
   const newest = (k) => (a, b) => String(b[k] || "").localeCompare(String(a[k] || ""));
   const block = (head, list, k) => [`${head}: ${n(list.reduce((s, p) => s + (p[k] || 0), 0))} views`,
@@ -77,7 +77,7 @@ export function perVideo(posts, now, fb = false, max = 8, keep = () => true) {
   const chans = [...new Set(yt.map((p) => p.channel || ""))];
   const lines = (chans.length ? chans : [""]).flatMap((c) =>
     block(`📺 YouTube${c ? ` · ${c}` : ""}`, yt.filter((p) => (p.channel || "") === c), "yt"));
-  lines.push(...block("📸 Instagram", posts.filter((p) => p.instagram_id && out(p.instagram_at)).sort(newest("instagram_at")), "ig"));
+  if (ig) lines.push(...block("📸 Instagram", posts.filter((p) => p.instagram_id && out(p.instagram_at)).sort(newest("instagram_at")), "ig"));
   if (fb) lines.push(...block("📘 Facebook", posts.filter((p) => p.facebook_id && out(p.facebook_at)).sort(newest("facebook_at")), "fb"));
   return lines;
 }

@@ -118,6 +118,7 @@ async function publishDue(env, now, notify) {
 async function blockedAlerts(env, now, notify) {
   if (await getJSON(env, KEYS.paused, false)) return; // paused on purpose: nothing is "blocked"
   const snap = await getJSON(env, KEYS.snapshot, {});
+  if (snap.snipx_on === false) return; // SnipX posting is off (user, 11 Dec): no Reel/backlog alerts
   const alerts = await getJSON(env, KEYS.alerts, {});
   let changed = false;
   const alert = async (key, text) => { if (alerts[key]) return; alerts[key] = true; changed = true; await notify(text); };
@@ -210,6 +211,18 @@ async function retryHeld(env, now, notify) {
 
 const VIEWS_REFRESH = 2 * HOUR;
 
+// the AI Maker story channel as the laptop last read it (user, 11 Dec: its news instead of SnipX's)
+function storyLines(s, now) {
+  const out = [`🎬 AI Maker: ${s.subs ?? "?"} subscribers · ${s.views ?? "?"} views`];
+  for (const v of s.videos || []) {
+    const at = v.publish_at && new Date(v.publish_at);
+    out.push(at && at > now ? `• ${v.name}: goes public ${istDate(at).slice(5)} ${istTime(at)} IST` : `• ${v.name}: ${v.views} views`);
+  }
+  if (s.waiting && s.waiting.length) out.push(`⏳ Waiting for your /schedule: ${s.waiting.join(", ")}`);
+  if (s.limit_until) out.push(`⏳ The next story video waits for the Gemini limit (looks again ${istTime(new Date(s.limit_until))} IST)`);
+  return out;
+}
+
 async function summary(env, now, notify) {
   const today = istDate(now);
   if (istTime(now) < "21:00" || (await getJSON(env, KEYS.summary_sent, null)) === today) return;
@@ -224,7 +237,8 @@ async function summary(env, now, notify) {
   const week = posts.filter((p) => { const t = [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0]; return t && now - new Date(t) <= 7 * 24 * HOUR; })
     .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
   const fbOff = snap.facebook && snap.facebook.enabled === false;
-  const videos = perVideo(week, now, !fbOff, 8, twoDays(now)).join("\n");  // today and yesterday only (user)
+  const snipx = snap.snipx_on !== false;  // off (user, 11 Dec): only the other channels' lines
+  const videos = perVideo(snipx ? week : week.filter((p) => p.job === "mythology"), now, snipx && !fbOff, 8, twoDays(now), snipx).join("\n");  // today and yesterday only (user)
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
@@ -232,15 +246,20 @@ async function summary(env, now, notify) {
   const bu = snap.youtube && snap.youtube.backlog_until;
   const backlog = bu ? `${Math.max(0, Math.round((new Date(bu) - now) / HOUR))}h` : "?";
   const attention = [];
-  if (bad) attention.push(`${bad} Reel(s) missed/failed`);
-  if (snap.youtube && snap.youtube.paused_reason) attention.push(`YouTube: ${snap.youtube.paused_reason}`);
-  attention.push(...problems(snap));
+  if (snipx) {
+    if (bad) attention.push(`${bad} Reel(s) missed/failed`);
+    if (snap.youtube && snap.youtube.paused_reason) attention.push(`YouTube: ${snap.youtube.paused_reason}`);
+    attention.push(...problems(snap));
+  }
   const ls = await getJSON(env, KEYS.last_sync, null);
   const seen = ls ? `${istTime(new Date(ls))} IST (${Math.round((now - new Date(ls)) / HOUR)}h ago)` : "never";
   // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
   const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
-  await notify(`🌙 Daily summary
-Laptop last seen: ${seen}\nPosts today: ${todays.length}\nViews tracked: ${total}\n${videos}\nYouTube backlog: ${backlog}\nReels ready: ${ready}\nPC storage (laptop's last check): ${disks}\nNeeds attention: ${attention.length ? attention.join("; ") : "nothing"}`);
+  const lines = [`Laptop last seen: ${seen}`, ...(snap.story ? storyLines(snap.story, now) : []),
+    ...(snipx ? [`Posts today: ${todays.length}`, `Views tracked: ${total}`] : []), videos,
+    ...(snipx ? [`YouTube backlog: ${backlog}`, `Reels ready: ${ready}`] : []),
+    `PC storage (laptop's last check): ${disks}`, `Needs attention: ${attention.length ? attention.join("; ") : "nothing"}`];
+  await notify(`🌙 Daily summary\n${lines.join("\n")}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 

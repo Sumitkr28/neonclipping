@@ -16,7 +16,7 @@ const HELP = `🤖 SnipX bot
 /approve <job> - approve a job
 /skip <clip id> - skip a clip (id from /queue or /clips <job>)
 /story [idea] - make a 50 s silent story video and send it here
-/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 7:15 PM IST)
+/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 8 AM IST)
 /top /report /earnings /views /clips /trending /ask <question>`;
 
 // built once: creating Intl formatters is expensive (10 ms CPU budget per invocation)

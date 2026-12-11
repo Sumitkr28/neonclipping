@@ -45,7 +45,7 @@ class Prompts(unittest.TestCase):
 
     def test_times_and_links(self):
         now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)  # 11:30 IST
-        self.assertEqual(S.slot(now).strftime("%d %H:%M"), "11 19:15")
+        self.assertEqual(S.slot(now).strftime("%d %H:%M"), "12 08:00")  # user: 8 AM
         self.assertEqual(S.slot(now, "9pm").strftime("%d %H:%M"), "11 21:00")
         self.assertEqual(S.slot(now, "9:30 am").strftime("%d %H:%M"), "12 09:30")  # passed today: tomorrow
         with self.assertRaises(S.StoryError):
@@ -103,7 +103,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(body["snippet"]["title"], "#mhacommunity #storytime")  # the user's title stays
         self.assertTrue(body["snippet"]["description"].startswith("She chose love."))
         self.assertEqual(body["status"]["privacyStatus"], "private")
-        self.assertEqual(body["status"]["publishAt"], "2026-12-11T13:45:00Z")  # 19:15 IST
+        self.assertEqual(body["status"]["publishAt"], "2026-12-12T02:30:00Z")  # 8 AM IST
         self.assertTrue(body["status"]["containsSyntheticMedia"])  # user (11 Dec): AI = Yes on this channel
         self.assertEqual((body["snippet"]["defaultLanguage"], body["snippet"]["defaultAudioLanguage"]), ("hi", "hi"))
         self.assertEqual(calls["thumb"], "prCSUJUCosA")
@@ -186,6 +186,33 @@ class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini account
         fake = types.SimpleNamespace(make=lambda *a: {"name": "n", "video": "v"}, send_video=lambda *a: None)
         self.assertEqual(autopost._cmd_story("", home, home, story=fake), "Story video sent on Telegram.")
         self.assertNotIn("story_retry", autopost.load_state(home))
+
+
+class ChannelUpdate(unittest.TestCase):  # user (11 Dec): the bot tells AI Maker's news, not SnipX's
+    def test_numbers_names_and_snapshot(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)
+        (data / "story").mkdir()
+        (data / "story" / "sent.json").write_text(json.dumps([{"name": "Tailor", "video_id": "v1"}, {"name": "Next"}]))
+        call = lambda r: types.SimpleNamespace(execute=lambda: r)  # noqa: E731
+        svc = types.SimpleNamespace(
+            channels=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [{
+                "statistics": {"subscriberCount": "12", "viewCount": "340"},
+                "contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]})),
+            playlistItems=lambda: types.SimpleNamespace(list=lambda **k: call(
+                {"items": [{"contentDetails": {"videoId": "v1"}}, {"contentDetails": {"videoId": "v2"}}]})),
+            videos=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [
+                {"id": "v1", "snippet": {"publishedAt": "2026-12-11T12:00:00Z"}, "statistics": {"viewCount": "5"},
+                 "status": {"publishAt": "2026-12-12T02:30:00Z"}},
+                {"id": "v2", "snippet": {"publishedAt": "2026-12-09T12:00:00Z"}, "statistics": {}, "status": {}}]})))
+        u = S.channel_update(data, data, svc=svc)
+        self.assertEqual((u["subs"], u["views"]), (12, 340))
+        self.assertEqual([(v["name"], v["views"]) for v in u["videos"]], [("Tailor", 5), ("Short of 2026-12-09", 0)])
+        state = {"jobs": {}, "posts": {}, "skipped": {}, "story_update": u}
+        snap = autopost.build_sync_payload(state, {**autopost.DEFAULT_CONFIG, "youtube_enabled": False,
+                                                   "instagram_enabled": False}, data, data,
+                                           datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc), [])["snapshot"]
+        self.assertFalse(snap["snipx_on"])
+        self.assertEqual(snap["story"]["waiting"], ["Next"])
 
 
 if __name__ == "__main__":
