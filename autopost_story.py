@@ -22,8 +22,9 @@ SLOT_IST = "19:15"  # user (11 Dec): every story video goes public at 7:15 PM IS
 TAGS = "#mhacommunity #montagem #storytelling #storytime #humanity"  # the channel's own hashtags
 
 _S = {"type": "STRING"}
-SCHEMA = {"type": "OBJECT", "required": ["name", "characters", "scenes", "ending", "description", "thumb_scene"],
-          "properties": {"name": _S, "characters": _S, "ending": _S, "description": _S, "thumb_scene": _S,
+SCHEMA = {"type": "OBJECT", "required": ["name", "plot", "characters", "scenes", "ending", "description",
+                                        "thumb_scene"],
+          "properties": {"name": _S, "plot": _S, "characters": _S, "ending": _S, "description": _S, "thumb_scene": _S,
                          "scenes": {"type": "ARRAY", "items": _S}}}
 STYLE = ("Vertical 9:16 portrait video, photorealistic and cinematic like a real Indian film: natural warm light, "
          "shallow depth of field, real emotions on the faces, smooth gentle camera moves. No text, no captions, no "
@@ -48,11 +49,19 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
         "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
         "music, only natural sounds.",
+        # user (11 Dec): the first one ('The Empty Chair') was "so weird i cant understand"
+        "It must be INSTANTLY clear with no words: someone who only watches the pictures understands who the people "
+        "are, what happened and why. ONE simple idea, a familiar emotional situation (a late parent, a poor child, a "
+        "stray dog, old parents, a sacrifice, a promise kept), and the reason SHOWN on screen with a clear object in "
+        "close-up (a garlanded photo of the late mother, her old shawl, a hospital band, an old letter). Never leave "
+        "the meaning to the ending line: it only adds the feeling. Each scene is one clear action that follows from "
+        "the one before.",
         f"Exactly {SCENES} scenes of 10 seconds, one continuous story with the same characters: 1) the hook: the "
         "first 3 seconds already show something surprising or touching that makes people stop scrolling, no slow "
         "intro; 2) the turn: the emotional twist; 3) the payoff: the moment that makes people cry or smile.",
         "Fields:",
         "- name: short English name of the story.",
+        "- plot: the whole story in one plain sentence a child understands; the scenes show exactly this.",
         "- characters: one English paragraph with the fixed look of EVERY character (age, face, skin tone, hair, "
         "clothes and their colours, jewellery), so each looks the same in every clip. It is added to every clip.",
         "- scenes: 3 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
@@ -72,7 +81,8 @@ def parse_story(a: dict) -> dict:
     scenes = [s.strip() for s in a.get("scenes") or [] if str(s).strip()]
     if len(scenes) != SCENES:
         raise ValueError(f"the story has {len(scenes)} scenes, not {SCENES}")
-    out = {k: str(a.get(k) or "").strip() for k in ("name", "characters", "ending", "description", "thumb_scene")}
+    out = {k: str(a.get(k) or "").strip() for k in ("name", "plot", "characters", "ending", "description",
+                                                     "thumb_scene")}
     if not all(out.values()):
         raise ValueError("the story is missing a field")
     if len(out["ending"].split()) > 10:
@@ -95,6 +105,18 @@ def thumb_prompt(story: dict) -> str:
     return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for an emotional Indian story. "
             f"Photorealistic, cinematic, warm light, rich colours, very eye-catching. {story['thumb_scene']} "
             f"Characters: {story['characters']} No text, no words, no letters, no logo, no watermark.")
+
+
+def draw(prompt: str, out: Path) -> Path:
+    """A thumbnail from the main Gemini account (11 Dec: the second one drew nothing); one retry, then the browser
+    is closed (user)."""
+    try:
+        try:
+            return M.gemini_image(prompt, out, wait=300)
+        except M.MythError:
+            return M.gemini_image(prompt, out, wait=300)
+    finally:
+        autopost_studio.close_chrome()
 
 
 def ending_ass(text: str, w: int, h: int, start: float, end: float) -> str:
@@ -161,7 +183,7 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
         story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
         (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
     page = None
-    if video_fn is None or image_fn is None:
+    if video_fn is None:
         autopost_studio.ensure_chrome(PORT, profile=PROFILE)
         page = M.Tab(PORT)
     try:
@@ -171,15 +193,15 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
                 (video_fn or (lambda p, o: M.gemini_clip(p, o, page=page)))(clip_prompt(story, n), c)
         joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
         video = _caption(run, joined, story["ending"])
-        thumb = None
-        try:  # the thumbnail can be drawn again at /schedule: never lose the video over it
-            thumb = _jpg((image_fn or (lambda p, o: M.gemini_image(p, o, page=page)))(thumb_prompt(story), run / "thumb.png"))
-        except Exception:
-            pass
     finally:
         if page is not None:
             page.close()
             autopost_studio.close_chrome(PORT)  # user: close the browser when the task is done
+    thumb = None
+    try:  # the thumbnail can be drawn again at /schedule: never lose the video over it
+        thumb = _jpg((image_fn or draw)(thumb_prompt(story), run / "thumb.png"))
+    except Exception:
+        pass
     for p in run.iterdir():
         if p not in (video, thumb) and p.name != "story.json":
             p.unlink(missing_ok=True)
@@ -263,16 +285,7 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     try:
         if not thumb.exists():
             story = json.loads((root / rec["run"] / "story.json").read_text(encoding="utf-8"))
-            if image_fn is None:
-                autopost_studio.ensure_chrome(PORT, profile=PROFILE)
-                page = M.Tab(PORT)
-                try:
-                    _jpg(M.gemini_image(thumb_prompt(story), thumb.with_suffix(".png"), page=page))
-                finally:
-                    page.close()
-                    autopost_studio.close_chrome(PORT)
-            else:
-                _jpg(image_fn(thumb_prompt(story), thumb.with_suffix(".png")))
+            _jpg((image_fn or draw)(thumb_prompt(story), thumb.with_suffix(".png")))
         Y.set_thumbnail(story_home, vid, thumb, svc)
     except Exception as e:
         note = f" The thumbnail could not be set: {e}"[:200]

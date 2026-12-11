@@ -10,7 +10,7 @@ from pathlib import Path
 import autopost
 import autopost_story as S
 
-STORY = {"name": "Grandma's laddoos", "characters": "Riya, 24, red saree.", "ending": "Love is the best gift.",
+STORY = {"name": "Grandma's laddoos", "plot": "A bride makes her late grandma's laddoos.", "characters": "Riya, 24, red saree.", "ending": "Love is the best gift.",
          "description": "She chose love.\nWould you?", "thumb_scene": "Riya holds a laddoo before a photo.",
          "scenes": ["Riya at the wedding.", "Riya in the kitchen.", "Riya at the photo."]}
 
@@ -31,6 +31,9 @@ class Prompts(unittest.TestCase):
         self.assertIn("No text, no words", S.thumb_prompt(STORY))
         self.assertIn("Theme: village weddings", S.story_prompt(["Old story"], "village weddings"))
         self.assertIn("Old story", S.story_prompt(["Old story"]))
+        self.assertIn("INSTANTLY clear", S.story_prompt([]))  # user: the first story was hard to understand
+        with self.assertRaises(ValueError):
+            S.parse_story({**STORY, "plot": ""})
         with self.assertRaises(ValueError):
             S.parse_story({**STORY, "scenes": ["one"]})
         with self.assertRaises(ValueError):  # user: one short line, not long
