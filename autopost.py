@@ -2584,9 +2584,10 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
     """Make the next missing mythology Short (one day ahead) and schedule it on the mythology channel."""
     config, now, began = load_config(home), now or datetime.now(UTC), time.monotonic()
     # made early (user, 11 Dec: "do in evening"): the next posting day, not simply tomorrow (every other day)
+    done = {d for d, r in (load_state(home).get("myth") or {}).items() if (r or {}).get("status") == "uploaded"}
     target = myth_target(load_state(home), config, now) or next(
-        d for d in ((now.astimezone(IST) + timedelta(days=k)).date() for k in range(1, 9))
-        if myth_day(config.get("mythology") or {}, d))
+        d for d in ((now.astimezone(IST) + timedelta(days=k)).date() for k in range(1, 15))
+        if myth_day(config.get("mythology") or {}, d) and d.isoformat() not in done)  # never one day twice
     day = target.isoformat()
     try:
         myth = myth or __import__("autopost_myth")
