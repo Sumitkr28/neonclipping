@@ -132,10 +132,12 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "'जब महादेव ने त्रिशूल से अंधकासुर का अंत किया! 🔱'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
         "question; separate the lines with \\n. No hashtags here.",
-        "- hashtags: 4-5 correctly spelled hashtags: the hero (#hanuman, #shriram, #mahadev, #shiv, #krishna), the "
-        "hero's other popular name if any (#bajrangbali, #bholenath), the epic (#ramayan, #mahabharat - never "
-        "#mahabharata - or #purana) and one of #jaishreeram, #harharmahadev, #jaishrikrishna. No #ai, #viral, "
-        "#shorts or other filler.",
+        # user (11 Dec): a Ganga story got #mahadev #bholenath: tags of THIS story's characters, plus a trending one
+        "- hashtags: 4-5 correctly spelled hashtags of THIS story only: its main character (#hanuman, #shriram, "
+        "#mahadev, #krishna, #gangamaa, #bhishma, #arjun...) and their other popular name if any (#bajrangbali, "
+        "#bholenath), the epic (#ramayan, #mahabharat - never #mahabharata - or #purana) and one trending devotional "
+        "tag that fits (#jaishreeram, #harharmahadev, #jaishrikrishna, #sanatandharma). Never a deity who is not in "
+        "the story. No #ai, #viral, #shorts or other filler.",
         # user (10 Dec): a click-worthy thumbnail like the 11 Dec one: Hanuman vs Lankini and 'एक मुक्का!'
         "- thumb_text: the thumbnail hook: 2-3 Hindi (Devanagari) words that make people curious to watch, not "
         "the title and not giving the ending away, e.g. 'एक मुक्का!' or 'सुरसा का मुंह!'.",
