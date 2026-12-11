@@ -33,6 +33,8 @@ class Prompts(unittest.TestCase):
         self.assertIn("Old story", S.story_prompt(["Old story"]))
         with self.assertRaises(ValueError):
             S.parse_story({**STORY, "scenes": ["one"]})
+        with self.assertRaises(ValueError):  # user: one short line, not long
+            S.parse_story({**STORY, "ending": "She didn't want a royal feast. She wanted her mother's place filled."})
 
     def test_times_and_links(self):
         now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)  # 11:30 IST

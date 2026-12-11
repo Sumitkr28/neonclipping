@@ -43,8 +43,7 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         # user (11 Dec): "this type of ai video" (youtube.com/shorts/prCSUJUCosA)
         "Like the channel's favourite: at a village wedding at dusk the bride walks past the costly wedding cake, "
         "makes her late grandmother's laddoos herself, places one before the grandmother's garlanded photo and the "
-        "groom joins her; ending: 'She didn't want an expensive celebration. She wanted her grandmother's love to be "
-        "part of it.'",
+        "groom joins her; ending line: 'Her grandmother's love came too.'",
         *([f"Theme: {idea}"] if idea else ["Theme: an Indian wedding or family moment with an emotional twist."]),
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
         "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
@@ -59,7 +58,9 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "- scenes: 3 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
         "the camera movement, the lighting and the natural sounds heard (bangles, footsteps, rain, a temple bell, a "
         "pressure cooker). Name the characters.",
-        "- ending: one or two short, simple English sentences shown as a caption at the very end: the story's heart.",
+        # user (11 Dec): "make one short line not long"
+        "- ending: ONE short, simple English line of at most 8 words, shown as a caption at the very end: the "
+        "story's heart, e.g. 'Love filled her mother's empty place.'",
         "- description: 2 short English lines for the YouTube description that make people feel the story and ask "
         "them to comment. No hashtags.",
         "- thumb_scene: one English sentence for a thumbnail picture WITHOUT any words: the story's most emotional "
@@ -74,6 +75,8 @@ def parse_story(a: dict) -> dict:
     out = {k: str(a.get(k) or "").strip() for k in ("name", "characters", "ending", "description", "thumb_scene")}
     if not all(out.values()):
         raise ValueError("the story is missing a field")
+    if len(out["ending"].split()) > 10:
+        raise ValueError("the ending line is too long: one short line (user)")
     return {**out, "scenes": scenes}
 
 
