@@ -2,6 +2,7 @@ import { KEYS, getJSON, putIfChanged } from "./store.js";
 import * as youtubeMod from "./youtube.js";
 import * as facebookMod from "./facebook.js";
 import * as analysisMod from "./analysis.js";
+import { snipxOff, storyLines } from "./analysis.js";
 
 const HELP = `🤖 SnipX bot
 /now - what I'm doing right now (or just send any message)
@@ -18,6 +19,19 @@ const HELP = `🤖 SnipX bot
 /story [idea] - make a 50 s silent story video and send it here
 /schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 8 AM IST)
 /top /report /earnings /views /clips /trending /ask <question>`;
+
+// while SnipX gaming + Instagram posting is off (user, 11 Dec): only the Mythology and AI Maker channels
+const HELP_CHANNELS = `🤖 Mythology + AI Maker bot
+/now - what I'm doing right now (or just send any message)
+/status - laptop, Mythology and AI Maker
+/queue - upcoming Shorts on both channels (IST)
+/views - views on both channels
+/story [idea] - make a 50 s silent story video and send it here
+/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 8 AM IST)
+/ask <question>`;
+const SNIPX_ONLY = new Set(["pause", "resume", "add", "live", "livenow", "livestop", "approve", "skip", "top", "report",
+  "earnings", "clips", "trending"]);
+const OFF = `⏸ SnipX gaming and Instagram are switched off for now: this bot covers Mythology and AI Maker.\n\n${HELP_CHANNELS}`;
 
 // built once: creating Intl formatters is expensive (10 ms CPU budget per invocation)
 const IST = new Intl.DateTimeFormat("en-GB", {
@@ -43,6 +57,12 @@ async function status(env, now) {
   const last = await getJSON(env, KEYS.last_sync, null);
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const paused = await getJSON(env, KEYS.paused, false);
+  if (snipxOff(snap)) {
+    const myth = (snap.myth_scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at))[0];
+    return [`💻 Laptop ${last ? `last seen ${ago(last, now)}` : "never seen"}`,
+      `🕉 Mythology next: ${myth ? `${ist(myth.publish_at)} - ${myth.title}` : "none scheduled"}`,
+      ...(snap.story ? storyLines(snap.story, now) : ["🎬 AI Maker: no numbers yet"])].join("\n");
+  }
   const yt = snap.youtube || {};
   const waiting = (snap.jobs || []).filter((j) => !j.approved).length;
   return [
@@ -71,6 +91,14 @@ async function doingNow(env, now) {
 
 async function queue(env, now) {
   const snap = await getJSON(env, KEYS.snapshot, {});
+  const myth = (snap.myth_scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
+  if (snipxOff(snap)) {
+    const st = snap.story || {};
+    const story = (st.videos || []).filter((v) => v.publish_at && new Date(v.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
+    return ["🕉 Mythology", ...(myth.length ? myth.map((s) => `${ist(s.publish_at)} - ${s.title}`) : ["none scheduled"]),
+      "", "🎬 AI Maker", ...(story.length ? story.map((v) => `${ist(v.publish_at)} - ${v.name}`) : ["none scheduled"]),
+      ...(st.waiting && st.waiting.length ? [`⏳ Waiting for your /schedule: ${st.waiting.join(", ")}`] : [])].join("\n");
+  }
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const yt = (snap.scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
   const okSlot = (s) => Number.isFinite(new Date(s.slot_utc).getTime());
@@ -80,7 +108,6 @@ async function queue(env, now) {
   const out = ["▶️ YouTube", ...(yt.length ? yt.map((s) => `${ist(s.publish_at)} - ${name(s)}`) : ["none scheduled"]),
     "", "📸 Instagram", ...(ig.length ? ig.map((s) => `${ist(s.slot_utc)} - ${name(s)}`) : ["none planned"]),
     ...bad.map((s) => `invalid time - ${name(s)}`)];
-  const myth = (snap.myth_scheduled || []).filter((s) => new Date(s.publish_at) > now).sort((a, b) => a.publish_at.localeCompare(b.publish_at));
   if (myth.length) out.push("", "🕉 Mythology", ...myth.map((s) => `${ist(s.publish_at)} - ${s.title}`));
   return out.join("\n");
 }
@@ -176,8 +203,10 @@ async function skip(env, arg) {
 export async function dispatch(env, name, args, now, deps = { youtube: youtubeMod, analysis: analysisMod }) {
   const a = (args || "").trim();
   const words = a.split(/\s+/).filter(Boolean);
+  const off = snipxOff(await getJSON(env, KEYS.snapshot, {}));
+  if (off && SNIPX_ONLY.has(name)) return OFF;
   switch (name) {
-    case "start": case "help": return HELP;
+    case "start": case "help": return off ? HELP_CHANNELS : HELP;
     case "now": case "doing": case "what": return doingNow(env, now);
     case "status": return status(env, now);
     case "queue": return queue(env, now);
@@ -203,5 +232,5 @@ export async function dispatch(env, name, args, now, deps = { youtube: youtubeMo
       return enqueue(env, "schedule", words.slice(0, 2));
   }
   const fn = deps.analysis && deps.analysis.COMMANDS && deps.analysis.COMMANDS[name];
-  return fn ? fn(env, a, now) : HELP;
+  return fn ? fn(env, a, now) : off ? HELP_CHANNELS : HELP;
 }

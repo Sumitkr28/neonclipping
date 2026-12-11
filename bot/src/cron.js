@@ -3,7 +3,7 @@ import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
 import * as fb from "./facebook.js";
 import { problems } from "./commands.js";
-import { perVideo, latestViews, twoDays } from "./analysis.js";
+import { perVideo, latestViews, twoDays, storyLines } from "./analysis.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
@@ -211,18 +211,6 @@ async function retryHeld(env, now, notify) {
 
 const VIEWS_REFRESH = 2 * HOUR;
 
-// the AI Maker story channel as the laptop last read it (user, 11 Dec: its news instead of SnipX's)
-function storyLines(s, now) {
-  const out = [`🎬 AI Maker: ${s.subs ?? "?"} subscribers · ${s.views ?? "?"} views`];
-  for (const v of s.videos || []) {
-    const at = v.publish_at && new Date(v.publish_at);
-    out.push(at && at > now ? `• ${v.name}: goes public ${istDate(at).slice(5)} ${istTime(at)} IST` : `• ${v.name}: ${v.views} views`);
-  }
-  if (s.waiting && s.waiting.length) out.push(`⏳ Waiting for your /schedule: ${s.waiting.join(", ")}`);
-  if (s.limit_until) out.push(`⏳ The next story video waits for the Gemini limit (looks again ${istTime(new Date(s.limit_until))} IST)`);
-  return out;
-}
-
 async function summary(env, now, notify) {
   const today = istDate(now);
   if (istTime(now) < "21:00" || (await getJSON(env, KEYS.summary_sent, null)) === today) return;
@@ -238,7 +226,8 @@ async function summary(env, now, notify) {
     .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
   const fbOff = snap.facebook && snap.facebook.enabled === false;
   const snipx = snap.snipx_on !== false;  // off (user, 11 Dec): only the other channels' lines
-  const videos = perVideo(snipx ? week : week.filter((p) => p.job === "mythology"), now, snipx && !fbOff, 8, twoDays(now), snipx).join("\n");  // today and yesterday only (user)
+  const mine = snipx ? week : week.filter((p) => p.job === "mythology");
+  const videos = snipx || mine.length ? perVideo(mine, now, snipx && !fbOff, 8, twoDays(now), snipx).join("\n") : "";  // today and yesterday only (user)
   const plan = await getJSON(env, KEYS.ig_plan, []);
   const results = await getJSON(env, KEYS.ig_results, []);
   const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
@@ -256,7 +245,7 @@ async function summary(env, now, notify) {
   // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
   const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
   const lines = [`Laptop last seen: ${seen}`, ...(snap.story ? storyLines(snap.story, now) : []),
-    ...(snipx ? [`Posts today: ${todays.length}`, `Views tracked: ${total}`] : []), videos,
+    ...(snipx ? [`Posts today: ${todays.length}`, `Views tracked: ${total}`] : []), ...(videos ? [videos] : []),
     ...(snipx ? [`YouTube backlog: ${backlog}`, `Reels ready: ${ready}`] : []),
     `PC storage (laptop's last check): ${disks}`, `Needs attention: ${attention.length ? attention.join("; ") : "nothing"}`];
   await notify(`🌙 Daily summary\n${lines.join("\n")}`);

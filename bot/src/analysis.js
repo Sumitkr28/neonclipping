@@ -82,11 +82,28 @@ export function perVideo(posts, now, fb = false, max = 8, keep = () => true, ig 
   return lines;
 }
 
+// SnipX gaming + Instagram posting is off (user, 11 Dec): the bot talks only about Mythology and AI Maker.
+// The SnipX parts stay in the code for when it is switched on again (config youtube_enabled / instagram_enabled).
+export const snipxOff = (snap) => snap.snipx_on === false;
+
+// the AI Maker story channel as the laptop last read it (every 2 h)
+export function storyLines(s, now) {
+  const out = [`🎬 AI Maker: ${n(s.subs)} subscribers · ${n(s.views)} views`];
+  for (const v of s.videos || []) {
+    const at = v.publish_at && new Date(v.publish_at);
+    out.push(at && at > now ? `• ${v.name}: goes public ${istDay(at).slice(5)} ${istTime(at)} IST` : `• ${v.name}: ${n(v.views)} views`);
+  }
+  if (s.waiting && s.waiting.length) out.push(`⏳ Waiting for your /schedule: ${s.waiting.join(", ")}`);
+  if (s.limit_until) out.push(`⏳ The next story video waits for the Gemini limit (looks again ${istTime(s.limit_until)} IST)`);
+  return out;
+}
+
 export const COMMANDS = {
   async views(env, args, now, deps = defaults) {
     const { snap, posts } = await load(env, now);
     const keep = twoDays(now);
-    const week = posts.filter((p) => [p.youtube_at, p.instagram_at, p.facebook_at].some(keep));
+    const off = snipxOff(snap);
+    const week = posts.filter((p) => (!off || p.job === "mythology") && [p.youtube_at, p.instagram_at, p.facebook_at].some(keep));
     // live numbers on every /views (user: not the day's saved snapshot)
     const yts = week.filter((p) => p.youtube_id);
     if (yts.length) {
@@ -98,11 +115,12 @@ export const COMMANDS = {
     for (const p of week.filter((x) => x.instagram_id).slice(0, IG_LIVE_MAX)) {
       try { const v = await deps.instagram.insightsViews(env, p.instagram_id); if (v != null) p.ig = v; } catch { /* keep the saved number */ }
     }
-    const out = ["👀 Views (live), today and yesterday", ...perVideo(week, now, fbOn(snap), 8, keep)];
+    const out = ["👀 Views (live), today and yesterday", ...(off && !week.length ? [] : perVideo(week, now, !off && fbOn(snap), 8, keep, !off))];
+    if (off && snap.story) out.push("", ...storyLines(snap.story, now));
     // only when Meta actually refused the insights call (not on day one, before any views snapshot)
     const ig = week.filter((p) => p.instagram_id);
     if (ig.length && ig.every((p) => p.ig == null) && ig.some((p) => p.igDenied)) out.push("Instagram views need reconnecting with insights permission");
-    if (!posts.length) out.push("No posts yet.");
+    if (!posts.length && !off) out.push("No posts yet.");
     return out.join("\n");
   },
 

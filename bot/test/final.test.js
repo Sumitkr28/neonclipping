@@ -278,9 +278,29 @@ test("test_summary_shows_ai_maker_and_no_snipx_while_its_posting_is_off", async 
   globalThis.fetch = fakeFetch();
   const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
   assert.equal(sent.length, 1);  // only the summary: no Reel/backlog alerts
-  assert.match(sent[0], /🎬 AI Maker: 120 subscribers · 5400 views/);
+  assert.match(sent[0], /🎬 AI Maker: 120 subscribers · 5,400 views/);
   assert.match(sent[0], /• Tailor: goes public 11-23 08:00 IST/);
   assert.match(sent[0], /• Chair: 812 views/);
   assert.match(sent[0], /Waiting for your \/schedule: The Father's Red Thread/);
-  assert.doesNotMatch(sent[0], /Reels ready|YouTube backlog|Instagram|Posts today/);
+  assert.doesNotMatch(sent[0], /Reels ready|YouTube backlog|Instagram|Posts today|📺 YouTube: 0/);
+});
+
+test("test_commands_cover_only_mythology_and_ai_maker_while_snipx_is_off", async () => {  // user, 11 Dec
+  const e = mkEnv();
+  const story = { subs: 282, views: 155588, waiting: [], limit_until: "",
+    videos: [{ name: "Tailor", views: 3, publish_at: "2026-11-23T02:30:00Z" }] };
+  await put(e, "snapshot", { snipx_on: false, story, scheduled: [sched(A, "y1")], posts: [],
+    myth_scheduled: [{ day: "2026-11-24", title: "Ganga", video_id: "m1", publish_at: "2026-11-24T02:00:00Z" }] });
+  await put(e, "last_sync", NOW.toISOString());
+  const status = await dispatch(e, "status", "", NOW);
+  assert.match(status, /Mythology next: .* - Ganga/);
+  assert.match(status, /AI Maker: 282 subscribers · 155,588 views/);
+  const queue = await dispatch(e, "queue", "", NOW);
+  assert.match(queue, /🕉 Mythology\n.* - Ganga\n\n🎬 AI Maker\n.* - Tailor/);
+  for (const t of [status, queue, await dispatch(e, "help", "", NOW)]) assert.doesNotMatch(t, /Instagram|backlog|approve|SnipX bot/);
+  assert.match(await dispatch(e, "approve", "job1", NOW), /switched off/);
+  assert.equal(await get(e, "commands"), null);  // nothing queued for SnipX
+  const views = await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } });
+  assert.match(views, /AI Maker: 282 subscribers/);
+  assert.doesNotMatch(views, /Instagram|Facebook/);
 });
