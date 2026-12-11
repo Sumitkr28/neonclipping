@@ -1,4 +1,4 @@
-"""The story channel (user, 11 Dec): a 30-second silent AI story Short (realistic, emotional Indian stories like the
+"""The story channel (user, 11 Dec): a 50-second silent AI story Short (realistic, emotional Indian stories like the
 channel's hits), made in the user's second Gemini account and sent to them on Telegram. They upload it unlisted from
 the phone with their own title; /schedule <link> then adds the description and a picture-only thumbnail and
 schedules it. Nothing here uploads a video."""
@@ -15,7 +15,7 @@ import autopost_studio
 import encoders
 
 PORT, PROFILE = 9223, r"D:\DevCache\chrome-gemini2"  # the second Gemini account: its own daily limits
-SCENES = 3  # Gemini's clips are ~10 s: 30 s (user)
+SCENES = 5  # Gemini's clips are ~10 s: 50 s (user, 11 Dec: was 30 s)
 ENDING_SECONDS = 4.5
 IST = timezone(timedelta(hours=5, minutes=30))
 SLOT_IST = "19:15"  # user (11 Dec): every story video goes public at 7:15 PM IST
@@ -39,12 +39,18 @@ class StoryError(Exception):
 
 def story_prompt(past: list[str], idea: str = "") -> str:
     return "\n".join([
-        "You write one 30-second SILENT YouTube Short for an Indian AI story channel: realistic, emotional stories "
+        "You write one 50-second SILENT YouTube Short for an Indian AI story channel: realistic, emotional stories "
         "about love, family, kindness and respect that make people cry or smile.",
         # user (11 Dec): "this type of ai video" (youtube.com/shorts/prCSUJUCosA)
         "Like the channel's favourite: at a village wedding at dusk the bride walks past the costly wedding cake, "
         "makes her late grandmother's laddoos herself, places one before the grandmother's garlanded photo and the "
         "groom joins her; ending line: 'Her grandmother's love came too.'",
+        # user (11 Dec) liked this one: "more good story" like it
+        "And one viewers loved: a poor village tailor father secretly sews his daughter's red bridal lehenga at night "
+        "by a lantern, his fingers pricked and bandaged; at the wedding she sees the bandages and understands; at the "
+        "vidaai she kneels and kisses his hands as he cries; ending line: 'Every stitch was her father's love.' "
+        "The best stories have a hidden love or a quiet sacrifice that is shown first and discovered later, so the "
+        "twist hits hard.",
         *([f"Theme: {idea}"] if idea else ["Theme: an Indian wedding or family moment with an emotional twist."]),
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
         "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
@@ -56,15 +62,17 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "close-up (a garlanded photo of the late mother, her old shawl, a hospital band, an old letter). Never leave "
         "the meaning to the ending line: it only adds the feeling. Each scene is one clear action that follows from "
         "the one before.",
-        f"Exactly {SCENES} scenes of 10 seconds, one continuous story with the same characters: 1) the hook: the "
-        "first 3 seconds already show something surprising or touching that makes people stop scrolling, no slow "
-        "intro; 2) the turn: the emotional twist; 3) the payoff: the moment that makes people cry or smile.",
+        f"Exactly {SCENES} scenes of 10 seconds, one continuous story with the same characters, each scene one "
+        "clear step: 1) the hook: the first 3 seconds already show something surprising or touching that makes "
+        "people stop scrolling, no slow intro; 2) who they are and what they lack or long for, shown plainly; 3) the "
+        "quiet sacrifice or struggle, its reason shown by an object in close-up; 4) the turn: someone discovers it, "
+        "the emotional twist; 5) the payoff: the moment that makes people cry or smile.",
         "Fields:",
         "- name: short English name of the story.",
         "- plot: the whole story in one plain sentence a child understands; the scenes show exactly this.",
         "- characters: one English paragraph with the fixed look of EVERY character (age, face, skin tone, hair, "
         "clothes and their colours, jewellery), so each looks the same in every clip. It is added to every clip.",
-        "- scenes: 3 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
+        "- scenes: 5 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
         "the camera movement, the lighting and the natural sounds heard (bangles, footsteps, rain, a temple bell, a "
         "pressure cooker). Name the characters.",
         # user (11 Dec): "make one short line not long"

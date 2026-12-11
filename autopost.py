@@ -2779,10 +2779,10 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
             return True, f"Approved {args[0]}. Its clips will post automatically."
         if cmd == "skip":
             return _cmd_skip(state, args[0], now, yt, home, log, fb, data)
-        if cmd == "story":  # user (11 Dec): a 30 s silent story video, sent on Telegram
+        if cmd == "story":  # user (11 Dec): a 50 s silent story video (was 30 s), sent on Telegram
             state["story_last"] = now.astimezone(IST).date().isoformat()
             _spawn(["story", " ".join(args)] if args else ["story"])
-            return True, "🎬 Making a 30-second story video in your second Gemini account. It comes here in ~20 min."
+            return True, "🎬 Making a 50-second story video in your second Gemini account. It comes here in ~20 min."
         if cmd == "schedule":
             if not args or "youtu" not in args[0]:
                 return True, "Usage: /schedule <YouTube link> [time, e.g. 19:00]"
@@ -3495,7 +3495,7 @@ HELP = """usage: autopost.py <command>
   connect-youtube         sign in to YouTube (needs data/autopost/client_secret.json)
   connect-mythology       sign in the mythology channel (a second YouTube login)
   connect-story           sign in the story channel (a third YouTube login)
-  story [idea]            make a 30 s silent story video and send it on Telegram
+  story [idea]            make a 50 s silent story video and send it on Telegram
   schedule <link> [time]  add description + thumbnail to the uploaded story video and schedule it
   connect-instagram <token>
                           token = long-lived Facebook user access token from Graph API

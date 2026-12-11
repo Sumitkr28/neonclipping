@@ -1,4 +1,4 @@
-"""User (11 Dec): a 30 s silent story video goes to Telegram; /schedule adds description + thumbnail and schedules."""
+"""User (11 Dec): a 50 s silent story video goes to Telegram; /schedule adds description + thumbnail and schedules."""
 import json
 import subprocess
 import tempfile
@@ -12,7 +12,8 @@ import autopost_story as S
 
 STORY = {"name": "Grandma's laddoos", "plot": "A bride makes her late grandma's laddoos.", "characters": "Riya, 24, red saree.", "ending": "Love is the best gift.",
          "description": "She chose love.\nWould you?", "thumb_scene": "Riya holds a laddoo before a photo.",
-         "scenes": ["Riya at the wedding.", "Riya in the kitchen.", "Riya at the photo."]}
+         "scenes": ["Riya at the wedding.", "Riya sees the empty chair.", "Riya in the kitchen.", "The groom finds her.",
+                    "Riya at the photo."]}
 
 
 def ffmpeg(*args):
@@ -31,7 +32,9 @@ class Prompts(unittest.TestCase):
         self.assertIn("No text, no words", S.thumb_prompt(STORY))
         self.assertIn("Theme: village weddings", S.story_prompt(["Old story"], "village weddings"))
         self.assertIn("Old story", S.story_prompt(["Old story"]))
-        self.assertIn("INSTANTLY clear", S.story_prompt([]))  # user: the first story was hard to understand
+        self.assertIn("INSTANTLY clear", S.story_prompt([]))
+        self.assertEqual(S.SCENES, 5)  # user (11 Dec): 50 s from now on
+        self.assertIn("50-second", S.story_prompt([]))  # user: the first story was hard to understand
         with self.assertRaises(ValueError):
             S.parse_story({**STORY, "plot": ""})
         with self.assertRaises(ValueError):
@@ -72,7 +75,7 @@ class Flow(unittest.TestCase):
     def test_made_scheduled_and_the_users_title_kept(self):
         out = self.make()
         self.assertTrue(out["video"].exists())
-        self.assertAlmostEqual(S.M._probe(out["video"])["duration"], 6, delta=0.3)  # 3 clips, none trimmed
+        self.assertAlmostEqual(S.M._probe(out["video"])["duration"], 10, delta=0.3)  # 5 clips, none trimmed
         self.assertTrue(out["thumb"].name == "thumb.jpg" and out["thumb"].exists())
         calls = {}
 
