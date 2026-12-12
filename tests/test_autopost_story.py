@@ -135,6 +135,26 @@ class Flow(unittest.TestCase):
 
 
 
+class SentRunsStayDone(unittest.TestCase):
+    def test_a_sent_story_whose_video_was_freed_is_not_made_again(self):  # 12 Dec: 'The Empty Chair' came back
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)
+        old = data / "story" / "20261211-134537"
+        old.mkdir(parents=True)
+        (old / "story.json").write_text(json.dumps({**STORY, "name": "Old"}))
+        (data / "story" / "sent.json").write_text(json.dumps([{"name": "Old", "run": old.name, "video_id": "skipped"}]))
+        made = []
+
+        def video(prompt, out):
+            made.append(out.parent.name)
+            ffmpeg("-f", "lavfi", "-i", "color=c=red:s=72x128:d=2:r=24", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+                   "-t", "2", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(out))
+            return out
+        out = S.make(data, data, ["m"], story_fn=lambda *a: STORY, video_fn=video, image_fn=lambda p, o: None)
+        self.assertNotIn(old.name, made)
+        self.assertEqual(out["name"], STORY["name"])
+        self.assertEqual(list(old.iterdir()), [old / "story.json"])  # untouched
+
+
 class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini accounts; both at the limit: wait for the reset
     def clips(self, limited, first, err="Gemini video limit: the input area is locked"):
         M, tried = S.M, []

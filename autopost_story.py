@@ -181,8 +181,9 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
     root = Path(data) / "story"
     root.mkdir(parents=True, exist_ok=True)
     sent = _sent(root)
-    run = next((d for d in sorted(root.glob("2*")) if (d / "story.json").exists() and not (d / "story.mp4").exists()),
-               None) or root / time.strftime("%Y%m%d-%H%M%S")
+    done = {s.get("run") for s in sent}  # sent ones lose story.mp4 once scheduled or skipped: never resumed (12 Dec)
+    run = next((d for d in sorted(root.glob("2*")) if d.name not in done and (d / "story.json").exists()
+                and not (d / "story.mp4").exists()), None) or root / time.strftime("%Y%m%d-%H%M%S")
     run.mkdir(exist_ok=True)
     if (run / "story.json").exists():
         story = json.loads((run / "story.json").read_text(encoding="utf-8"))
