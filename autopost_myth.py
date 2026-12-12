@@ -118,6 +118,9 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Make it a lesser-known MYSTERY or surprising fact of that episode that makes people ask 'why?' or 'how?', "
         "like the channel's hits 'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं?', 'बलराम जी की पत्नी लाखों साल पुरानी कैसे "
         "थी?' and 'इस राक्षस ने भगवान विष्णु को क्यों खाया?'.",
+        # 12 Dec: a question title once brought an invented story ('Hanuman drank the ocean' - it was Agastya)
+        "The question must be about something that really happens in the Ramayana, Mahabharata or a Purana, and "
+        "scene 3 must give the answer the scripture itself gives. Never invent a mystery, an event or a reason.",
         # Studio (3 Dec): the channel's best Short (6,600 views, 80% watched) is a scene, not a narrated summary
         "Tell it like this channel's best Short 'जब समुद्र के बीच हनुमान जी की मुलाकात सुरसा से हुई!': Hanuman is "
         "already flying over the sea when Surasa rises from the water and blocks him ('आज तुम मेरे भोजन बनोगे!'), "
