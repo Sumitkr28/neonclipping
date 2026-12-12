@@ -18,7 +18,7 @@ HINDI = "कैलाश पर्वत पर भगवान शिव गह
 
 
 def story_answer(**over):
-    a = {"episode": "Ganesha circles his parents", "title": "जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍",
+    a = {"episode": "Ganesha circles his parents", "title": "गणेश जी ने कैसे जीत लिया ब्रह्मांड? 🌍",
          "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts", "#mahabharata"],
          "characters": "Ganesha: elephant head, golden skin, red dhoti.",
          "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI} for n in range(M.SCENES)]}
@@ -57,12 +57,12 @@ class StoryTest(Temp):
         self.assertTrue(all(M.DEVANAGARI.search(x["narration"]) for x in s["scenes"]))
         self.assertEqual(s["tags"], ["#ganesha", "#bhakti", "#mahabharat"])  # no filler, spelled right (Studio, 3 Dec)
         self.assertIn("Ganesha: elephant head", M.clip_prompt(s, s["scenes"][0]))  # same look in every clip
-        self.assertTrue(M.hook_of(s["title"]).startswith("जब गणेश जी"))
+        self.assertEqual(M.hook_of(s["title"]), "गणेश जी ने कैसे जीत लिया ब्रह्मांड?")  # the hook asks it
 
     def test_bad_stories_fall_through_to_the_next_model(self):
         bad = [story_answer(scenes=story_answer()["scenes"][:2]),
                story_answer(scenes=[{"video": "x", "narration": "English only"}] * 3),
-               story_answer(title="जब " + "बहुत " * 30),
+               story_answer(title="क्यों " + "बहुत " * 30 + "?"),
                story_answer(title="An English title")]
         for answer in bad:
             with self.subTest(answer=answer["title"][:20]):
@@ -259,12 +259,13 @@ class NoCaptions(unittest.TestCase):
 
 
 class LikeTheHits(unittest.TestCase):
-    """Studio (3 Dec): the hits were ~50-60 s scenes titled 'जब ...!', with a character speaking; questions flopped."""
+    """Ask Studio (12 Dec): the October hits were mysteries titled as a question; 'जब ...!' statements flopped."""
 
-    def test_question_titles_are_refused_and_a_character_can_speak(self):
-        self.assertEqual(M.SCENES, 3)  # ~30 s (user, 11 Dec)
+    def test_statement_titles_are_refused_and_a_character_can_speak(self):
+        self.assertEqual(M.SCENES, 3)  # ~30 s (user, 11 Dec; 12 Dec: "video length is good already")
         with self.assertRaises(ValueError):
-            M.parse_story(story_answer(title="गणेश जी ने कैसे जीत लिया ब्रह्मांड? 😱 Lord Ganesha"))
+            M.parse_story(story_answer(title="जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍"))
+        self.assertIn("curiosity QUESTION", M._story_prompt([]))
         a = story_answer(); a["scenes"][1]["speaker"] = "Surasa"
         s = M.parse_story(a)
         self.assertIn("Surasa speaks this line in their own powerful voice", M.clip_prompt(s, s["scenes"][1]))

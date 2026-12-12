@@ -113,6 +113,11 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Pick ONE authentic, dramatic episode from the Ramayana, the Mahabharata or the Puranas with a clear danger "
         "or clash and a miraculous turning point. Tell it faithfully to the scriptures: no invented events, no "
         "disputed or controversial claims.",
+        # user (12 Dec, from Ask Studio): the channel's October hits (1,200-1,400 views each, ~75% stayed) were
+        # lesser-known mysteries titled as a curiosity QUESTION; the 'जब ...!' statements since got 0-14 views
+        "Make it a lesser-known MYSTERY or surprising fact of that episode that makes people ask 'why?' or 'how?', "
+        "like the channel's hits 'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं?', 'बलराम जी की पत्नी लाखों साल पुरानी कैसे "
+        "थी?' and 'इस राक्षस ने भगवान विष्णु को क्यों खाया?'.",
         # Studio (3 Dec): the channel's best Short (6,600 views, 80% watched) is a scene, not a narrated summary
         "Tell it like this channel's best Short 'जब समुद्र के बीच हनुमान जी की मुलाकात सुरसा से हुई!': Hanuman is "
         "already flying over the sea when Surasa rises from the water and blocks him ('आज तुम मेरे भोजन बनोगे!'), "
@@ -120,20 +125,20 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
         # user (11 Dec): the channel gets no views: a hook in the first 3 seconds so people stop scrolling
-        f"Exactly {SCENES} scenes, one continuous story: 1) the HOOK: from the very first second the viewer is "
-        "INSIDE the most dramatic moment, the danger or clash already happening, with a shocking first line (no "
-        "question, no 'क्या आप जानते हैं', no slow intro, no spoiler); 2) the miraculous turning point; 3) the hero's "
-        "victory or blessing, the story's lesson in one line, then a devotional line asking viewers to comment, e.g. "
+        f"Exactly {SCENES} scenes, one continuous story: 1) the HOOK: in the very first second the narrator asks "
+        "the title's question over the story's most striking shot (no 'क्या आप जानते हैं', no slow intro, never the "
+        "answer yet); 2) the dramatic moment that answers it, the danger or clash happening; 3) the answer revealed "
+        "in one clear line, the lesson, then a devotional line asking viewers to comment, e.g. "
         "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
-        "Exactly one scene (the 1st or the 2nd) is a character speaking in their own voice: a threat, challenge, "
+        "Exactly one scene (the 2nd) is a character speaking in their own voice: a threat, challenge, "
         "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
         "Every scene shows a big visual change: a transformation, a giant form, a flight, a clash, divine light.",
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
-        "- title: the story's dramatic moment as a Hindi (Devanagari) STATEMENT starting with 'जब' and ending with "
-        "'!', max 55 characters, then exactly one fitting emoji and nothing else (no question, no English, no "
-        "hashtags), in this style: 'जब समुद्र के बीच हनुमान जी की मुलाकात सुरसा से हुई! 🐍' or "
-        "'जब महादेव ने त्रिशूल से अंधकासुर का अंत किया! 🔱'. True to the story.",
+        "- title: the mystery as a Hindi (Devanagari) curiosity QUESTION (कौन / क्यों / कैसे / क्या) ending with '?', "
+        "max 55 characters, that does NOT give the answer away, then exactly one fitting emoji and nothing else (no "
+        "English, no hashtags), in this style: 'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं? 🤯' or 'इस राक्षस ने भगवान "
+        "विष्णु को क्यों खाया? 😱'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
         "question; separate the lines with \\n. No hashtags here.",
         # user (11 Dec): a Ganga story got #mahadev #bholenath: tags of THIS story's characters, plus a trending one
@@ -183,8 +188,8 @@ def parse_story(answer: dict, recent=()) -> dict:
     title, episode = str(answer.get("title") or "").strip(), str(answer.get("episode") or "").strip()
     if not DEVANAGARI.search(title) or len(title) > TITLE_MAX:
         raise ValueError("title is not Hindi or is too long")
-    if "?" in title:  # Studio (3 Dec): question titles gave the twist away; the hits state the moment ("जब ...!")
-        raise ValueError("the title is a question")
+    if "?" not in title:  # Ask Studio (12 Dec): the October hits were questions; 'जब ...!' statements flopped
+        raise ValueError("the title is not a question")
     if not episode or episode.casefold() in {r.casefold() for r in recent}:
         raise ValueError("episode missing or already used")
     tags = [t.replace("#mahabharata", "#mahabharat") for t in filter(None, map(_tag, answer.get("hashtags") or []))]
@@ -625,7 +630,8 @@ def hook_of(title: str) -> str:
     """The first words of the title (up to its first !/?/|), at most 10 words."""
     head = re.split(r"[!?|।]", title)[0]
     words = [w for w in head.split() if DEVANAGARI.search(w) or w.isalnum()]
-    return " ".join(words[:10])
+    ask = "?" if title[len(head):len(head) + 1] == "?" and len(words) <= 10 else ""  # the hook asks it (12 Dec)
+    return " ".join(words[:10]) + ask
 
 
 def subtitles(lines: list[tuple[float, float, str]], hook: str) -> str:
