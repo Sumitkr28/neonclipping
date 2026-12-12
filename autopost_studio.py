@@ -199,12 +199,16 @@ def set_game_title(video_id: str, page=None, sleep=time.sleep, name: str = GAME_
             page.close()
 
 
-def close_chrome(port: int = PORT) -> bool:
+def close_chrome(port: int = PORT, sleep=time.sleep) -> bool:
     """Close the Studio Chrome (user: close the browser when the task is done). False if it was not running."""
     if not _port_open(port):
         return False
-    tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
-    if any("gemini.google.com" in t.get("url", "") for t in tabs):
+    for _ in range(7):  # a tab closed a moment ago is still listed for a while (12 Dec: browsers were left open)
+        tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
+        if not any("gemini.google.com" in t.get("url", "") for t in tabs):
+            break
+        sleep(0.5)
+    else:
         return False  # a mythology Short is being made in this browser right now: leave it open
     import websocket
     url = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=5))["webSocketDebuggerUrl"]

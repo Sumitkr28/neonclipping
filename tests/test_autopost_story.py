@@ -155,6 +155,31 @@ class SentRunsStayDone(unittest.TestCase):
         self.assertEqual(list(old.iterdir()), [old / "story.json"])  # untouched
 
 
+class BrowserCloses(unittest.TestCase):
+    def test_a_gemini_tab_closing_a_moment_ago_does_not_keep_the_browser_open(self):  # 12 Dec: left open
+        import autopost_studio as AS
+        lists = [[{"url": "https://gemini.google.com/app"}], [{"url": "about:blank"}]]
+        sent = []
+
+        class WS:
+            def send(self, m):
+                sent.append(json.loads(m)["method"])
+
+            def close(self):
+                pass
+
+        def urlopen(url, timeout=0):
+            body = json.dumps(lists.pop(0) if "/json/list" in url else {"webSocketDebuggerUrl": "ws://x"})
+            return types.SimpleNamespace(read=lambda: body.encode())
+        with mock.patch.object(AS, "_port_open", lambda p: True), \
+                mock.patch.object(AS.urllib.request, "urlopen", urlopen), \
+                mock.patch.dict("sys.modules", {"websocket": types.SimpleNamespace(create_connection=lambda *a, **k: WS())}):
+            self.assertTrue(AS.close_chrome(9223, sleep=lambda s: None))
+            self.assertEqual(sent, ["Browser.close"])
+            lists[:] = [[{"url": "https://gemini.google.com/app"}]] * 7  # a Short really being made: left open
+            self.assertFalse(AS.close_chrome(9223, sleep=lambda s: None))
+
+
 class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini accounts; both at the limit: wait for the reset
     def clips(self, limited, first, err="Gemini video limit: the input area is locked"):
         M, tried = S.M, []
