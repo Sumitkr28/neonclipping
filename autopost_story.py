@@ -191,9 +191,13 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
         story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
         (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
     clips = [run / f"scene_{n + 1}.mp4" for n in range(SCENES)]
-    for n, c in enumerate(clips):
-        if not c.exists():  # the second account first, then the main one (user, 11 Dec: use both)
-            (video_fn or (lambda p, o: M.clip_any(p, o, first=1)))(clip_prompt(story, n), c)
+    try:
+        for n, c in enumerate(clips):
+            if not c.exists():  # the second account first, then the main one (user, 11 Dec: use both)
+                (video_fn or (lambda p, o: M.clip_any(p, o, first=1)))(clip_prompt(story, n), c)
+    finally:
+        if video_fn is None:
+            M.close_browsers()  # user: no browser left open after the task
     joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
     video = _caption(run, joined, story["ending"])
     thumb = None

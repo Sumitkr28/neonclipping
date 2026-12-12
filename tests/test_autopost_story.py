@@ -194,7 +194,7 @@ class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini account
                 raise M.MythError(err)
             return out
         with mock.patch.object(M.autopost_studio, "ensure_chrome"), \
-                mock.patch.object(M.autopost_studio, "close_chrome"), \
+                mock.patch.object(M.autopost_studio, "close_chrome", lambda port: self.fail("closed between clips")), \
                 mock.patch.object(M, "Tab", Page), mock.patch.object(M, "gemini_clip", clip):
             try:
                 return tried, M.clip_any("p", Path("x.mp4"), first=first)

@@ -2632,7 +2632,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
             out = myth.make_daily_short(home, data, config["gemini_models"], past_titles=past)
         finally:
             try:  # user's choice: no browser left open after the task
-                __import__("autopost_studio").close_chrome()
+                __import__("autopost_myth").close_browsers()  # both Gemini accounts
             except Exception:
                 pass
         m = config.get("mythology") or {}
@@ -2663,7 +2663,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
                                    f"after it resets (~{reset.astimezone(IST):%H:%M} IST).")
     finally:
         try:  # user's choice: no browser left open after the task
-            __import__("autopost_studio").close_chrome()
+            __import__("autopost_myth").close_browsers()  # both Gemini accounts
         except Exception:
             pass
         for d in (data / "myth").glob("2*"):  # work folders of tries that failed before making anything

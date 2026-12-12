@@ -568,11 +568,19 @@ def clip_any(prompt: str, out: Path, first: int = 0) -> Path:
             err = e
         except (autopost_studio.StudioError, OSError) as e:
             raise MythError(f"the Gemini Chrome is not reachable: {e}") from None
-        finally:
+        finally:  # only the tab: closing Chrome here raced the next clip's start (12 Dec); close_browsers() at the end
             if page is not None:
                 page.close()
-            autopost_studio.close_chrome(port)  # user: no browser left open
     raise err
+
+
+def close_browsers() -> None:
+    """Both Gemini accounts' Chrome, once the whole Short is made (user: no browser left open after the task)."""
+    for port, _ in ACCOUNTS:
+        try:
+            autopost_studio.close_chrome(port)
+        except Exception:
+            pass
 
 
 # ---------- 3. narration ----------
