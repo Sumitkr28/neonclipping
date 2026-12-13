@@ -262,3 +262,47 @@ class ChannelUpdate(unittest.TestCase):  # user (11 Dec): the bot tells AI Maker
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoUpload(unittest.TestCase):  # user (13 Dec): made, uploaded and scheduled by itself, no phone step
+    def test_upload_next_free_8am_user_title_hindi_ai(self):
+        import autopost_youtube as Y
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)
+        root = data / "story"; (root / "r2").mkdir(parents=True)
+        (root / "r2" / "story.mp4").write_bytes(b"v"); (root / "r2" / "thumb.jpg").write_bytes(b"t")
+        (root / "description.txt").write_text("fixed desc", encoding="utf-8")
+        (root / "sent.json").write_text(json.dumps([{"name": "Old", "run": "r1", "video_id": "o",
+                                                     "publish_at": "2026-12-14T02:30:00Z"},
+                                                    {"name": "Bangles", "run": "r2", "description": "d"}]))
+        call = lambda r: types.SimpleNamespace(execute=lambda: r)  # noqa: E731
+        svc = types.SimpleNamespace(
+            channels=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [{
+                "contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]})),
+            playlistItems=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [
+                {"contentDetails": {"videoId": "a"}}, {"contentDetails": {"videoId": "b"}}]})),
+            videos=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [
+                {"snippet": {"title": "#old", "categoryId": "24", "publishedAt": "2026-12-01T00:00:00Z"}},
+                {"snippet": {"title": "#mhacommunity #storytime", "categoryId": "24", "tags": ["x"],
+                             "publishedAt": "2026-12-12T00:00:00Z"}}]})))
+        got, thumbs = {}, []
+        with mock.patch.object(Y, "upload", lambda *a, **k: got.update(a=a, k=k) or "NEW"), \
+                mock.patch.object(Y, "set_thumbnail", lambda *a: thumbs.append(a[1])):
+            msg = S.upload(data, data, datetime(2026, 12, 13, 6, 0, tzinfo=timezone.utc), svc=svc)
+        path, title, desc, at, tags = got["a"][1:6]
+        self.assertEqual((title, desc, tags), ("#mhacommunity #storytime", "fixed desc", ["x"]))
+        self.assertEqual(S._z(at), "2026-12-15T02:30:00Z")  # 14 Dec 8 AM is taken by another story
+        self.assertEqual(got["k"], {"svc": svc, "category": "24", "language": "hi", "synthetic": True})
+        self.assertEqual(thumbs, ["NEW"])
+        rec = json.loads((root / "sent.json").read_text())[1]
+        self.assertEqual((rec["video_id"], rec["publish_at"]), ("NEW", "2026-12-15T02:30:00Z"))
+        self.assertFalse(path.exists())  # D: space freed
+        self.assertIn("https://youtu.be/NEW", msg)
+
+    def test_story_waits_for_the_mythology_short(self):
+        now = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)
+        spawned, st = [], {"myth": {"2026-12-15": {"status": "making", "started": autopost._iso(now)}}}
+        autopost._story_step(st, {"story_daily": "00:00"}, now, spawned.append)
+        self.assertEqual(spawned, [])
+        st["myth"]["2026-12-15"]["status"] = "uploaded"
+        autopost._story_step(st, {"story_daily": "00:00"}, now, spawned.append)
+        self.assertEqual(spawned, [["story"]])

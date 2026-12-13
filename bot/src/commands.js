@@ -16,8 +16,8 @@ const HELP = `🤖 SnipX bot
 /livestop - stop watching; the whole recording becomes clips too
 /approve <job> - approve a job
 /skip <clip id> - skip a clip (id from /queue or /clips <job>)
-/story [idea] - make a 50 s silent story video and send it here
-/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 8 AM IST)
+/story [idea] - make a 50 s story video, upload it to AI Maker and schedule it (next free 8 AM IST)
+/schedule <link> [time] - only if the auto-upload failed: schedule your own unlisted upload (default 8 AM IST)
 /top /report /earnings /views /clips /trending /ask <question>`;
 
 // while SnipX gaming + Instagram posting is off (user, 11 Dec): only the Mythology and AI Maker channels
@@ -26,8 +26,8 @@ const HELP_CHANNELS = `🤖 Mythology + AI Maker bot
 /status - laptop, Mythology and AI Maker
 /queue - upcoming Shorts on both channels (IST)
 /views - views on both channels
-/story [idea] - make a 50 s silent story video and send it here
-/schedule <link> [time] - add description + thumbnail to your unlisted story upload and schedule it (default 8 AM IST)
+/story [idea] - make a 50 s story video, upload it to AI Maker and schedule it (next free 8 AM IST)
+/schedule <link> [time] - only if the auto-upload failed: schedule your own unlisted upload (default 8 AM IST)
 /ask <question>`;
 const SNIPX_ONLY = new Set(["pause", "resume", "add", "live", "livenow", "livestop", "approve", "skip", "top", "report",
   "earnings", "clips", "trending"]);

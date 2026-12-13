@@ -215,6 +215,58 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
             "description": description(story)}
 
 
+def _z(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _desc(root: Path, rec: dict) -> str:
+    fixed = root / "description.txt"  # user (11 Dec): the same description on every video, no change
+    return fixed.read_text(encoding="utf-8").strip() if fixed.exists() else rec["description"]
+
+
+def _done(story_home: Path, root: Path, sent: list, rec: dict, vid: str, at: datetime, svc, image_fn=None) -> str:
+    """Thumbnail, record and free the D: space once the story is scheduled on YouTube; '' or a thumbnail note."""
+    import autopost_youtube as Y
+    thumb, note = root / rec["run"] / "thumb.jpg", ""
+    try:
+        if not thumb.exists():
+            story = json.loads((root / rec["run"] / "story.json").read_text(encoding="utf-8"))
+            _jpg((image_fn or draw)(thumb_prompt(story), thumb.with_suffix(".png")))
+        Y.set_thumbnail(story_home, vid, thumb, svc)
+    except Exception as e:
+        note = f" The thumbnail could not be set: {e}"[:200]
+    rec.update(video_id=vid, publish_at=_z(at))
+    (root / rec["run"] / "story.mp4").unlink(missing_ok=True)  # on YouTube now: free the D: space
+    _save_sent(root, sent)
+    return note
+
+
+def upload(story_home: Path, data: Path, now: datetime, svc=None, image_fn=None) -> str:
+    """User (13 Dec: no phone step): upload the newest made story to AI Maker itself and schedule it at the next
+    8 AM IST no other story has, with the title, tags and category of the user's newest upload."""
+    import autopost_youtube as Y
+    root = Path(data) / "story"
+    sent = _sent(root)
+    rec = next((s for s in reversed(sent) if not s.get("video_id")), None)
+    if rec is None or not (root / rec["run"] / "story.mp4").exists():
+        raise StoryError("no story video is waiting to be uploaded")
+    svc = svc or Y.service(story_home)
+    up = svc.channels().list(part="contentDetails", mine=True).execute()["items"][0]["contentDetails"]
+    ids = [i["contentDetails"]["videoId"] for i in svc.playlistItems().list(
+        part="contentDetails", maxResults=5, playlistId=up["relatedPlaylists"]["uploads"]).execute().get("items") or []]
+    vids = (svc.videos().list(part="snippet", id=",".join(ids)).execute().get("items") or []) if ids else []
+    new = max((v["snippet"] for v in vids), key=lambda v: v["publishedAt"], default={})
+    tags = next((v["snippet"]["tags"] for v in vids if v["snippet"].get("tags")), [])
+    at, used = slot(now), {s.get("publish_at") for s in sent}
+    while _z(at) in used:  # one story a day
+        at += timedelta(days=1)
+    vid = Y.upload(story_home, root / rec["run"] / "story.mp4", new.get("title") or rec["name"], _desc(root, rec),
+                   at, tags, svc=svc, category=new.get("categoryId") or "24", language="hi", synthetic=True)
+    note = _done(story_home, root, sent, rec, vid, at, svc, image_fn)
+    return (f"📅 '{rec['name']}' is uploaded to AI Maker and goes public {at.strftime('%a %d %b %H:%M')} IST: "
+            f"https://youtu.be/{vid}{note}")
+
+
 def description(story: dict) -> str:
     return f"{story['description'].strip()}\n\n{TAGS} #shorts"
 
@@ -290,26 +342,13 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     if not items:
         raise StoryError("that video is not on the story channel (upload it with the story channel's account)")
     sn, st = items[0]["snippet"], items[0]["status"]
-    fixed = root / "description.txt"  # user (11 Dec): the same description on every video, no change
-    desc = fixed.read_text(encoding="utf-8").strip() if fixed.exists() else rec["description"]
     # user (11 Dec): the video's and the title/description's language are Hindi (not English), and the AI
     # ("altered or synthetic content") option is Yes on this channel
-    snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": desc,
+    snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": _desc(root, rec),
                "tags": sn.get("tags") or [], "defaultLanguage": "hi", "defaultAudioLanguage": "hi"}
     status = {"privacyStatus": "private", "selfDeclaredMadeForKids": bool(st.get("selfDeclaredMadeForKids")),
-              "publishAt": at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "containsSyntheticMedia": True}
+              "publishAt": _z(at), "containsSyntheticMedia": True}
     svc.videos().update(part="snippet,status", body={"id": vid, "snippet": snippet, "status": status}).execute()
-    thumb = root / rec["run"] / "thumb.jpg"
-    note = ""
-    try:
-        if not thumb.exists():
-            story = json.loads((root / rec["run"] / "story.json").read_text(encoding="utf-8"))
-            _jpg((image_fn or draw)(thumb_prompt(story), thumb.with_suffix(".png")))
-        Y.set_thumbnail(story_home, vid, thumb, svc)
-    except Exception as e:
-        note = f" The thumbnail could not be set: {e}"[:200]
-    rec.update(video_id=vid, publish_at=status["publishAt"])
-    (root / rec["run"] / "story.mp4").unlink(missing_ok=True)  # on YouTube now: free the D: space
-    _save_sent(root, sent)
+    note = _done(story_home, root, sent, rec, vid, at, svc, image_fn)
     return (f"📅 '{rec['name']}' goes public {at.strftime('%a %d %b %H:%M')} IST with its description"
             f"{'' if note else ' and thumbnail'}.{note}")

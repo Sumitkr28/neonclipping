@@ -2559,6 +2559,9 @@ def _story_update(state: dict, now: datetime, data: Path = DATA) -> None:
 def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
     """Once a day at config story_daily (IST), a story video is made and sent on Telegram (user, 11 Dec)."""
     at, ist = config.get("story_daily"), now.astimezone(IST)
+    if any(r.get("status") == "making" and now - _parse(r["started"]) < timedelta(minutes=75)
+           for r in (state.get("myth") or {}).values()):
+        return  # one Gemini job at a time: the mythology Short first, then the story (user, 13 Dec: both at laptop open)
     retry = state.get("story_retry")
     if retry and now >= _parse(retry):  # both Gemini accounts were at their limit: go on with the waiting video
         state["story_retry"] = _iso(now + timedelta(hours=2))
@@ -2589,13 +2592,17 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
                 return "The story video waits for the Gemini limit."
     else:
         _mutate_state(home, lambda s, c: s.pop("story_retry", None))
-        try:
-            S.send_video(home, load_state(home).get("tg_chat"), out["video"],
-                         f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
-                         "then send me:\n/schedule <its link> [time, default 8 AM IST]")
-            msg = ""
-        except Exception as e:
-            msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
+        try:  # user (13 Dec): uploaded and scheduled by itself, no phone step
+            msg = S.upload(STORY_HOME, data, datetime.now(UTC))
+        except Exception as e:  # e.g. the YouTube quota: the old way, the video on Telegram and /schedule
+            try:
+                S.send_video(home, load_state(home).get("tg_chat"), out["video"],
+                             f"🎬 {out['name']}\n\nThe upload failed ({str(e)[:150]}). Download it, upload it "
+                             "UNLISTED from your phone with your title, then send me:\n"
+                             "/schedule <its link> [time, default 8 AM IST]")
+                msg = ""
+            except Exception as e:
+                msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
     if msg:
         _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "story", "text": msg}))
     return msg or "Story video sent on Telegram."
