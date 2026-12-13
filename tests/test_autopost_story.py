@@ -280,6 +280,23 @@ class StoryThumbs(unittest.TestCase):  # user (13 Dec): phone upload stays; thum
             self.assertEqual(S.draw("p", Path("t.png")), Path("t.png"))
         self.assertEqual(tried, [9222, 9223, "closed"])
 
+    def test_schedule_skips_a_day_that_has_a_story(self):  # user (14 Dec): never two on the same day
+        import autopost_youtube as Y
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)
+        root = data / "story"; (root / "r1").mkdir(parents=True); (root / "r1" / "thumb.jpg").write_bytes(b"t")
+        (root / "sent.json").write_text(json.dumps([{"name": "Old", "run": "r0", "video_id": "o",
+                                                     "publish_at": "2026-12-12T02:30:00Z"},
+                                                    {"name": "New", "run": "r1", "description": "d"}]))
+        call = lambda r: types.SimpleNamespace(execute=lambda: r)  # noqa: E731
+        svc = types.SimpleNamespace(videos=lambda: types.SimpleNamespace(
+            list=lambda **k: call({"items": [{"snippet": {"title": "#t", "categoryId": "24"}, "status": {}}]}),
+            update=lambda part, body: call({})))
+        with mock.patch.object(Y, "set_thumbnail", lambda *a: None):
+            msg = S.schedule(data, data, "https://youtu.be/NEWVIDEO123", datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc),
+                             svc=svc)
+        self.assertIn("Sun 13 Dec 08:00", msg)  # 12 Dec has a story: the next day
+        self.assertEqual(S._sent(root)[1]["publish_at"], "2026-12-13T02:30:00Z")
+
     def test_failed_thumbnail_tried_again_every_2_hours_then_given_up(self):
         import autopost_youtube as Y
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)

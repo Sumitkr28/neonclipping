@@ -342,6 +342,10 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     rec = next((s for s in reversed(sent) if not s.get("video_id")), None)
     if rec is None:
         raise StoryError("no story video is waiting to be scheduled")
+    days = {datetime.fromisoformat(s["publish_at"].replace("Z", "+00:00")).astimezone(IST).date()
+            for s in sent if s.get("publish_at")}
+    while at.astimezone(IST).date() in days:  # user (14 Dec): one story a day, never two on the same day
+        at += timedelta(days=1)
     svc = svc or Y.service(story_home)
     items = svc.videos().list(part="snippet,status", id=vid).execute().get("items") or []
     if not items:
