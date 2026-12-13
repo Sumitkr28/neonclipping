@@ -115,15 +115,24 @@ def thumb_prompt(story: dict) -> str:
 
 
 def draw(prompt: str, out: Path) -> Path:
-    """A thumbnail from the main Gemini account (11 Dec: the second one drew nothing); one retry, then the browser
-    is closed (user)."""
+    """A thumbnail from the main Gemini account, then the second one (user, 13 Dec: use both accounts when one
+    draws nothing); both browsers are closed after (user)."""
+    err = None
     try:
-        try:
-            return M.gemini_image(prompt, out, wait=300)
-        except M.MythError:
-            return M.gemini_image(prompt, out, wait=300)
+        for port, profile in M.ACCOUNTS:
+            page = None
+            try:
+                autopost_studio.ensure_chrome(port, profile=profile)
+                page = M.Tab(port)
+                return M.gemini_image(prompt, out, page=page, wait=300)
+            except Exception as e:
+                err = e
+            finally:
+                if page is not None:
+                    page.close()
+        raise err
     finally:
-        autopost_studio.close_chrome()
+        M.close_browsers()
 
 
 def ending_ass(text: str, w: int, h: int, start: float, end: float) -> str:
@@ -234,37 +243,33 @@ def _done(story_home: Path, root: Path, sent: list, rec: dict, vid: str, at: dat
             _jpg((image_fn or draw)(thumb_prompt(story), thumb.with_suffix(".png")))
         Y.set_thumbnail(story_home, vid, thumb, svc)
     except Exception as e:
-        note = f" The thumbnail could not be set: {e}"[:200]
+        rec["thumb_todo"] = True  # user (13 Dec): drawn again later, every 2 hours (retry_thumbs)
+        note = f" The thumbnail could not be set ({str(e)[:120]}). I'll try again every 2 hours."
+    else:
+        rec.pop("thumb_todo", None)
     rec.update(video_id=vid, publish_at=_z(at))
     (root / rec["run"] / "story.mp4").unlink(missing_ok=True)  # on YouTube now: free the D: space
     _save_sent(root, sent)
     return note
 
 
-def upload(story_home: Path, data: Path, now: datetime, svc=None, image_fn=None) -> str:
-    """User (13 Dec: no phone step): upload the newest made story to AI Maker itself and schedule it at the next
-    8 AM IST no other story has, with the title, tags and category of the user's newest upload."""
+def retry_thumbs(story_home: Path, data: Path, now: datetime, svc=None, image_fn=None) -> str:
+    """User (13 Dec): a story thumbnail that could not be drawn is tried again (main account, then the second)
+    until a day after its video goes public; '' while it still fails."""
     import autopost_youtube as Y
     root = Path(data) / "story"
-    sent = _sent(root)
-    rec = next((s for s in reversed(sent) if not s.get("video_id")), None)
-    if rec is None or not (root / rec["run"] / "story.mp4").exists():
-        raise StoryError("no story video is waiting to be uploaded")
-    svc = svc or Y.service(story_home)
-    up = svc.channels().list(part="contentDetails", mine=True).execute()["items"][0]["contentDetails"]
-    ids = [i["contentDetails"]["videoId"] for i in svc.playlistItems().list(
-        part="contentDetails", maxResults=5, playlistId=up["relatedPlaylists"]["uploads"]).execute().get("items") or []]
-    vids = (svc.videos().list(part="snippet", id=",".join(ids)).execute().get("items") or []) if ids else []
-    new = max((v["snippet"] for v in vids), key=lambda v: v["publishedAt"], default={})
-    tags = next((v["snippet"]["tags"] for v in vids if v["snippet"].get("tags")), [])
-    at, used = slot(now), {s.get("publish_at") for s in sent}
-    while _z(at) in used:  # one story a day
-        at += timedelta(days=1)
-    vid = Y.upload(story_home, root / rec["run"] / "story.mp4", new.get("title") or rec["name"], _desc(root, rec),
-                   at, tags, svc=svc, category=new.get("categoryId") or "24", language="hi", synthetic=True)
-    note = _done(story_home, root, sent, rec, vid, at, svc, image_fn)
-    return (f"📅 '{rec['name']}' is uploaded to AI Maker and goes public {at.strftime('%a %d %b %H:%M')} IST: "
-            f"https://youtu.be/{vid}{note}")
+    sent, out = _sent(root), []
+    for rec in [r for r in sent if r.get("thumb_todo")]:
+        at = datetime.fromisoformat(rec["publish_at"].replace("Z", "+00:00"))
+        if now > at + timedelta(days=1):
+            rec.pop("thumb_todo")
+            _save_sent(root, sent)
+            out.append(f"❌ '{rec['name']}' still has no thumbnail: Gemini drew none for a day.")
+            continue
+        svc = svc or Y.service(story_home)
+        if not _done(story_home, root, sent, rec, rec["video_id"], at, svc, image_fn):
+            out.append(f"🖼️ Thumbnail set on '{rec['name']}' (public {at.astimezone(IST):%a %d %b %H:%M} IST).")
+    return "\n".join(out)
 
 
 def description(story: dict) -> str:

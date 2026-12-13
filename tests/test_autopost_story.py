@@ -5,7 +5,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import autopost
@@ -264,39 +264,51 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class AutoUpload(unittest.TestCase):  # user (13 Dec): made, uploaded and scheduled by itself, no phone step
-    def test_upload_next_free_8am_user_title_hindi_ai(self):
+class StoryThumbs(unittest.TestCase):  # user (13 Dec): phone upload stays; thumbnail from both accounts, retried later
+    def test_main_account_then_the_second_and_both_browsers_closed(self):
+        tried = []
+
+        def img(prompt, out, page=None, wait=0):
+            tried.append(page.port)
+            if page.port == 9222:
+                raise S.M.MythError("Gemini drew no image in time")
+            return out
+        with mock.patch.object(S.M, "gemini_image", img), \
+                mock.patch.object(S.M, "Tab", lambda port: types.SimpleNamespace(port=port, close=lambda: None)), \
+                mock.patch.object(S.autopost_studio, "ensure_chrome", lambda *a, **k: None), \
+                mock.patch.object(S.M, "close_browsers", lambda: tried.append("closed")):
+            self.assertEqual(S.draw("p", Path("t.png")), Path("t.png"))
+        self.assertEqual(tried, [9222, 9223, "closed"])
+
+    def test_failed_thumbnail_tried_again_every_2_hours_then_given_up(self):
         import autopost_youtube as Y
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); data = Path(tmp.name)
-        root = data / "story"; (root / "r2").mkdir(parents=True)
-        (root / "r2" / "story.mp4").write_bytes(b"v"); (root / "r2" / "thumb.jpg").write_bytes(b"t")
-        (root / "description.txt").write_text("fixed desc", encoding="utf-8")
-        (root / "sent.json").write_text(json.dumps([{"name": "Old", "run": "r1", "video_id": "o",
-                                                     "publish_at": "2026-12-14T02:30:00Z"},
-                                                    {"name": "Bangles", "run": "r2", "description": "d"}]))
-        call = lambda r: types.SimpleNamespace(execute=lambda: r)  # noqa: E731
-        svc = types.SimpleNamespace(
-            channels=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [{
-                "contentDetails": {"relatedPlaylists": {"uploads": "UU1"}}}]})),
-            playlistItems=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [
-                {"contentDetails": {"videoId": "a"}}, {"contentDetails": {"videoId": "b"}}]})),
-            videos=lambda: types.SimpleNamespace(list=lambda **k: call({"items": [
-                {"snippet": {"title": "#old", "categoryId": "24", "publishedAt": "2026-12-01T00:00:00Z"}},
-                {"snippet": {"title": "#mhacommunity #storytime", "categoryId": "24", "tags": ["x"],
-                             "publishedAt": "2026-12-12T00:00:00Z"}}]})))
-        got, thumbs = {}, []
-        with mock.patch.object(Y, "upload", lambda *a, **k: got.update(a=a, k=k) or "NEW"), \
-                mock.patch.object(Y, "set_thumbnail", lambda *a: thumbs.append(a[1])):
-            msg = S.upload(data, data, datetime(2026, 12, 13, 6, 0, tzinfo=timezone.utc), svc=svc)
-        path, title, desc, at, tags = got["a"][1:6]
-        self.assertEqual((title, desc, tags), ("#mhacommunity #storytime", "fixed desc", ["x"]))
-        self.assertEqual(S._z(at), "2026-12-15T02:30:00Z")  # 14 Dec 8 AM is taken by another story
-        self.assertEqual(got["k"], {"svc": svc, "category": "24", "language": "hi", "synthetic": True})
-        self.assertEqual(thumbs, ["NEW"])
-        rec = json.loads((root / "sent.json").read_text())[1]
-        self.assertEqual((rec["video_id"], rec["publish_at"]), ("NEW", "2026-12-15T02:30:00Z"))
-        self.assertFalse(path.exists())  # D: space freed
-        self.assertIn("https://youtu.be/NEW", msg)
+        root = data / "story"; (root / "r1").mkdir(parents=True)
+        (root / "r1" / "story.json").write_text(json.dumps(STORY))
+        (root / "sent.json").write_text(json.dumps([{"name": "Feet", "run": "r1", "video_id": "V",
+                                                     "publish_at": "2026-12-14T02:30:00Z", "thumb_todo": True}]))
+        now = datetime(2026, 12, 13, 7, 0, tzinfo=timezone.utc)
+
+        def none(p, out):
+            raise S.M.MythError("Gemini drew no image in time")
+
+        def red(p, out):
+            ffmpeg("-f", "lavfi", "-i", "color=c=red:size=90x160", "-frames:v", "1", str(out))
+            return out
+        thumbs = []
+        with mock.patch.object(Y, "set_thumbnail", lambda *a: thumbs.append(a[1])):
+            self.assertEqual(S.retry_thumbs(data, data, now, svc=object(), image_fn=none), "")
+            self.assertTrue(S._sent(root)[0]["thumb_todo"])
+            self.assertIn("Thumbnail set on 'Feet'", S.retry_thumbs(data, data, now, svc=object(), image_fn=red))
+            self.assertEqual((thumbs, S._sent(root)[0].get("thumb_todo")), (["V"], None))
+            sent = S._sent(root); sent[0]["thumb_todo"] = True; S._save_sent(root, sent)
+            self.assertIn("no thumbnail", S.retry_thumbs(data, data, now + timedelta(days=3), svc=object()))
+        self.assertNotIn("thumb_todo", S._sent(root)[0])
+        spawned, st = [], {"story_thumb_at": autopost._iso(now)}
+        autopost._story_step(st, {}, now, spawned.append)
+        autopost._story_step(st, {}, now + timedelta(minutes=1), spawned.append)  # one Gemini job at a time
+        self.assertEqual(spawned, [["story-thumb"]])
+        self.assertEqual(st["story_thumb_at"], autopost._iso(now + timedelta(hours=2)))
 
     def test_story_waits_for_the_mythology_short(self):
         now = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)

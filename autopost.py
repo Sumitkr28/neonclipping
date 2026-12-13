@@ -2562,14 +2562,22 @@ def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
     if any(r.get("status") == "making" and now - _parse(r["started"]) < timedelta(minutes=75)
            for r in (state.get("myth") or {}).values()):
         return  # one Gemini job at a time: the mythology Short first, then the story (user, 13 Dec: both at laptop open)
+    busy = state.get("gemini_busy")  # a story video or thumbnail is being made: one Gemini job at a time
+    if busy and now - _parse(busy) < timedelta(minutes=90):
+        return
     retry = state.get("story_retry")
     if retry and now >= _parse(retry):  # both Gemini accounts were at their limit: go on with the waiting video
-        state["story_retry"] = _iso(now + timedelta(hours=2))
+        state.update(story_retry=_iso(now + timedelta(hours=2)), gemini_busy=_iso(now))
         (spawn or _spawn)(["story"])
+        return
+    thumb = state.get("story_thumb_at")
+    if thumb and now >= _parse(thumb):  # user (13 Dec): a story thumbnail that failed is drawn again every 2 hours
+        state.update(story_thumb_at=_iso(now + timedelta(hours=2)), gemini_busy=_iso(now))
+        (spawn or _spawn)(["story-thumb"])
         return
     if not at or state.get("story_last") == ist.date().isoformat() or ist.strftime("%H:%M") < at:
         return
-    state["story_last"] = ist.date().isoformat()
+    state.update(story_last=ist.date().isoformat(), gemini_busy=_iso(now))
     (spawn or _spawn)(["story"])
 
 
@@ -2592,17 +2600,13 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
                 return "The story video waits for the Gemini limit."
     else:
         _mutate_state(home, lambda s, c: s.pop("story_retry", None))
-        try:  # user (13 Dec): uploaded and scheduled by itself, no phone step
-            msg = S.upload(STORY_HOME, data, datetime.now(UTC))
-        except Exception as e:  # e.g. the YouTube quota: the old way, the video on Telegram and /schedule
-            try:
-                S.send_video(home, load_state(home).get("tg_chat"), out["video"],
-                             f"🎬 {out['name']}\n\nThe upload failed ({str(e)[:150]}). Download it, upload it "
-                             "UNLISTED from your phone with your title, then send me:\n"
-                             "/schedule <its link> [time, default 8 AM IST]")
-                msg = ""
-            except Exception as e:
-                msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
+        try:  # user (13 Dec, again): they upload it UNLISTED from the phone; /schedule adds description + thumbnail
+            S.send_video(home, load_state(home).get("tg_chat"), out["video"],
+                         f"🎬 {out['name']}\n\nDownload it, upload it UNLISTED from your phone with your title, "
+                         "then send me:\n/schedule <its link> [time, default 8 AM IST]")
+            msg = ""
+        except Exception as e:
+            msg = f"🎬 Story video '{out['name']}' is made but could not be sent: {e}. It is in {out['video']}"[:400]
     if msg:
         _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "story", "text": msg}))
     return msg or "Story video sent on Telegram."
@@ -2612,12 +2616,28 @@ def _cmd_schedule(link: str, when: str = "", home: Path = HOME, data: Path = DAT
     S = story or __import__("autopost_story")
     try:
         msg = S.schedule(STORY_HOME, data, link, datetime.now(UTC), when)
+        if any(r.get("thumb_todo") for r in S._sent(Path(data) / "story")):
+            _mutate_state(home, lambda s, c: s.setdefault("story_thumb_at", _iso(datetime.now(UTC) + timedelta(hours=2))))
     except autopost_youtube.AuthError:
         msg = "❌ The story channel is not signed in yet: run  autopost.py connect-story  on the laptop."
     except Exception as e:
         msg = f"❌ Could not schedule it: {e}"[:300]
     _mutate_state(home, lambda s, c: s.setdefault("bot_events", []).append({"kind": "story", "text": msg}))
     return msg
+
+
+def _cmd_story_thumb(home: Path = HOME, data: Path = DATA, story=None) -> str:
+    """Draw the story thumbnails that failed again (user, 13 Dec); _story_step runs it every 2 hours."""
+    S = story or __import__("autopost_story")
+    try:
+        msg = S.retry_thumbs(STORY_HOME, data, datetime.now(UTC))
+    except Exception as e:
+        msg = ""
+        _append_log(home, [f"Story thumbnail retry failed: {e!r}"], datetime.now(UTC))
+    left = any(r.get("thumb_todo") for r in S._sent(Path(data) / "story"))
+    _mutate_state(home, lambda s, c: (s.pop("gemini_busy", None), left or s.pop("story_thumb_at", None),
+                                      msg and s.setdefault("bot_events", []).append({"kind": "story", "text": msg})))
+    return msg or "No thumbnail set yet."
 
 
 def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtube, now: datetime | None = None) -> str:
@@ -2823,7 +2843,7 @@ def _apply_command(state: dict, config: dict, c: dict, now: datetime, yt, home: 
         if cmd == "skip":
             return _cmd_skip(state, args[0], now, yt, home, log, fb, data)
         if cmd == "story":  # user (11 Dec): a 50 s silent story video (was 30 s), sent on Telegram
-            state["story_last"] = now.astimezone(IST).date().isoformat()
+            state.update(story_last=now.astimezone(IST).date().isoformat(), gemini_busy=_iso(now))
             _spawn(["story", " ".join(args)] if args else ["story"])
             return True, "🎬 Making a 50-second story video in your second Gemini account. It comes here in ~20 min."
         if cmd == "schedule":
@@ -3557,7 +3577,7 @@ HELP = """usage: autopost.py <command>
 ARGS = {"add": 1, "adopt": 1, "preview": 1, "approve": 1, "connect-instagram": 1, "live": 1, "livestop": 0, "myth": 0,
         "run": 0, "status": 0, "keep-list": 0, "connect-youtube": 0, "resume-youtube": 0, "connect-mythology": 0,
         "install-task": 0, "connect-telegram": 0,
-        "connect-story": 0, "story": (0, 1), "schedule": (1, 2)}  # a tuple: optional last argument
+        "connect-story": 0, "story": (0, 1), "schedule": (1, 2), "story-thumb": 0}  # a tuple: optional last argument
 
 
 def _repush_secrets() -> None:
@@ -3571,8 +3591,15 @@ def _repush_secrets() -> None:
 
 def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     if cmd == "story":
-        with doing("🎬 Making a story video in your second Gemini account"):
-            print(_cmd_story(" ".join(args)))
+        try:
+            with doing("🎬 Making a story video in your second Gemini account"):
+                print(_cmd_story(" ".join(args)))
+        finally:
+            _mutate_state(HOME, lambda s, c: s.pop("gemini_busy", None))
+        return 0
+    if cmd == "story-thumb":
+        with doing("🖼️ Drawing the story thumbnail again in your Gemini app"):
+            print(_cmd_story_thumb())
         return 0
     if cmd == "schedule":
         print(_cmd_schedule(args[0], args[1] if len(args) > 1 else ""))
