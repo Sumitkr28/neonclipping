@@ -22,7 +22,7 @@ import autopost_studio
 import encoders
 
 SCENES = 3  # ~30 s (user, 11 Dec: 30 s only, a strong 3-second hook; was 6 / ~60 s from 3 Dec)
-TITLE_MAX = 70  # asked for ~60
+TITLE_MAX = 48  # asked for ~40 (user, 14 Dec: 'title not so long')
 RECENT = 80  # past episodes shown to Gemini
 PAD = 1.5  # seconds of picture after each narration line (user, 4 Dec: 1-2 s of quiet is fine)
 W, H = 1080, 1920
@@ -139,7 +139,7 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
         "- title: the mystery as a Hindi (Devanagari) curiosity QUESTION (कौन / क्यों / कैसे / क्या) ending with '?', "
-        "max 55 characters, that does NOT give the answer away, then exactly one fitting emoji and nothing else (no "
+        "max 40 characters (about 6 words), that does NOT give the answer away, then exactly one fitting emoji and nothing else (no "
         "English, no hashtags), in this style: 'भगवान कार्तिकेय की दो पत्नियाँ कौन थीं? 🤯' or 'इस राक्षस ने भगवान "
         "विष्णु को क्यों खाया? 😱'. True to the story.",
         "- description: 2-3 short lines in Hindi (Devanagari) that sum up the story and ask viewers a devotional "
