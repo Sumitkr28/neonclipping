@@ -2,8 +2,7 @@ import { KEYS, getJSON, putIfChanged } from "./store.js";
 import * as ig from "./instagram.js";
 import * as yt from "./youtube.js";
 import * as fb from "./facebook.js";
-import { problems } from "./commands.js";
-import { perVideo, latestViews, twoDays, storyLines } from "./analysis.js";
+import { perVideo, latestViews, todayStoryLines } from "./analysis.js";
 
 const MIN = 60000, HOUR = 3600000, GRACE = 120 * MIN;
 const MAX_DUE = 2;        // plan entries handled per tick (<= 3 fetches each)
@@ -216,39 +215,15 @@ async function summary(env, now, notify) {
   if (istTime(now) < "21:00" || (await getJSON(env, KEYS.summary_sent, null)) === today) return;
   const snap = await getJSON(env, KEYS.snapshot, {});
   const views = await latestViews(env, now);  // newest number per clip from the last 8 days (as /views)
-  const posts = snap.posts || [];
-  const todays = posts.filter((p) => (p.youtube_at && istDate(new Date(p.youtube_at)) === today) || (p.instagram_at && istDate(new Date(p.instagram_at)) === today) || (p.facebook_at && istDate(new Date(p.facebook_at)) === today));
-  const by = (k) => Object.values(views).reduce((a, x) => a + (x[k] || 0), 0);
-  const yv = by("youtube"), iv = by("instagram"), fv = by("facebook");
-  const total = yv + iv + fv;
-  // one line per video, per channel and Instagram (user), for the last 7 days
-  const week = posts.filter((p) => { const t = [p.youtube_at, p.instagram_at, p.facebook_at].filter(Boolean).sort()[0]; return t && now - new Date(t) <= 7 * 24 * HOUR; })
-    .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
+  // user, 21 Dec: only today's videos of both channels and their views, nothing else
+  const isToday = (at) => !!at && istDate(new Date(at)) === today;
+  const snipx = snap.snipx_on !== false;  // off (user, 11 Dec): only Mythology + AI Maker
   const fbOff = snap.facebook && snap.facebook.enabled === false;
-  const snipx = snap.snipx_on !== false;  // off (user, 11 Dec): only the other channels' lines
-  const mine = snipx ? week : week.filter((p) => p.job === "mythology");
-  const videos = snipx || mine.length ? perVideo(mine, now, snipx && !fbOff, 8, twoDays(now), snipx).join("\n") : "";  // today and yesterday only (user)
-  const plan = await getJSON(env, KEYS.ig_plan, []);
-  const results = await getJSON(env, KEYS.ig_results, []);
-  const ready = plan.filter((p) => Number.isFinite(new Date(p.slot_utc).getTime()) && !results.some((r) => r.container_id === p.container_id)).length;
-  const bad = results.filter((r) => r.status !== "published").length;
-  const bu = snap.youtube && snap.youtube.backlog_until;
-  const backlog = bu ? `${Math.max(0, Math.round((new Date(bu) - now) / HOUR))}h` : "?";
-  const attention = [];
-  if (snipx) {
-    if (bad) attention.push(`${bad} Reel(s) missed/failed`);
-    if (snap.youtube && snap.youtube.paused_reason) attention.push(`YouTube: ${snap.youtube.paused_reason}`);
-    attention.push(...problems(snap));
-  }
-  const ls = await getJSON(env, KEYS.last_sync, null);
-  const seen = ls ? `${istTime(new Date(ls))} IST (${Math.round((now - new Date(ls)) / HOUR)}h ago)` : "never";
-  // free space as the laptop last measured it (it sends C:/D: with every sync; the Worker cannot see the PC)
-  const disks = Object.entries(snap.disks || {}).map(([k, v]) => `${k}: ${v.free_gb}/${v.total_gb} GB free`).join(" · ") || "?";
-  const lines = [`Laptop last seen: ${seen}`, ...(snap.story ? storyLines(snap.story, now) : []),
-    ...(snipx ? [`Posts today: ${todays.length}`, `Views tracked: ${total}`] : []), ...(videos ? [videos] : []),
-    ...(snipx ? [`YouTube backlog: ${backlog}`, `Reels ready: ${ready}`] : []),
-    `PC storage (laptop's last check): ${disks}`, `Needs attention: ${attention.length ? attention.join("; ") : "nothing"}`];
-  await notify(`🌙 Daily summary\n${lines.join("\n")}`);
+  const mine = (snap.posts || []).filter((p) => snipx || p.job === "mythology")
+    .map((p) => ({ ...p, yt: views[p.clip]?.youtube ?? null, ig: views[p.clip]?.instagram ?? null, fb: views[p.clip]?.facebook ?? null }));
+  const posted = mine.filter((p) => [p.youtube_at, p.instagram_at, p.facebook_at].some(isToday));
+  const lines = [...(posted.length ? perVideo(posted, now, snipx && !fbOff, 8, isToday, snipx) : []), ...todayStoryLines(snap.story, now)];
+  await notify(`🌙 Today's views\n${lines.length ? lines.join("\n") : "No video went public today."}`);
   await putIfChanged(env, KEYS.summary_sent, today);
 }
 

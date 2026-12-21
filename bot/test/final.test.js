@@ -202,9 +202,6 @@ test("test_status_and_summary_list_token_problems", async () => {
   assert.match(s, /⚠️ YouTube not connected: run connect-youtube/);
   assert.match(s, /⚠️ Instagram token rejected/);
   assert.match(s, /⚠️ Facebook: upload failed for x/);
-  globalThis.fetch = fakeFetch();
-  const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
-  assert.match(sent.at(-1), /Needs attention: .*YouTube not connected.*Instagram token rejected/);
 });
 
 test("test_views_snapshot_marks_insights_permission_denied", async () => {
@@ -214,14 +211,6 @@ test("test_views_snapshot_marks_insights_permission_denied", async () => {
   await tick(e, NOW, async () => {});
   assert.deepEqual(noAt(await get(e, "views:2026-11-22")), { a: { youtube: null, instagram: null, facebook: null, ig_denied: true } });
   assert.match(await COMMANDS.views(e, "", NOW, { youtube: { statistics: async () => ({}) } }), /reconnecting with insights permission/);
-});
-
-test("test_summary_shows_pc_storage_from_the_last_sync", async () => {
-  const e = mkEnv();
-  await put(e, "snapshot", { disks: { C: { free_gb: 34.9, total_gb: 232 }, D: { free_gb: 565, total_gb: 931 } } });
-  globalThis.fetch = fakeFetch();
-  const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
-  assert.match(sent.at(-1), /PC storage \(laptop's last check\): C: 34\.9\/232 GB free · D: 565\/931 GB free/);
 });
 
 test("test_views_wording_and_facebook_hidden_when_off", async () => {
@@ -269,20 +258,30 @@ test("test_views_list_only_today_and_yesterday", async () => {
   assert.doesNotMatch(v, /Old one/);
 });
 
-test("test_summary_shows_ai_maker_and_no_snipx_while_its_posting_is_off", async () => {  // user, 11 Dec
+test("test_summary_is_only_todays_videos_and_views_of_both_channels", async () => {  // user, 21 Dec
   const e = mkEnv();
   const story = { subs: 120, views: 5400, waiting: ["The Father's Red Thread"], limit_until: "",
-    videos: [{ name: "Tailor", views: 0, publish_at: "2026-11-23T02:30:00Z" }, { name: "Chair", views: 812, publish_at: "" }] };
-  await put(e, "snapshot", { snipx_on: false, story, posts: [], youtube: { backlog_until: "2026-11-22T10:00:00Z" } });
+    videos: [{ name: "Tailor", views: 0, publish_at: "2026-11-23T02:30:00Z" }, { name: "Chair", views: 812, publish_at: "2026-11-22T02:30:00Z" },
+      { name: "Old", views: 99, publish_at: "2026-11-20T02:30:00Z" }] };
+  await put(e, "snapshot", { snipx_on: false, story, youtube: { backlog_until: "2026-11-22T10:00:00Z" }, posts: [
+    { clip: "m1", job: "mythology", title: "Why Ganga?", youtube_id: "Y1", youtube_at: "2026-11-22T02:00:00Z", channel: "Sumit" },
+    { clip: "m0", job: "mythology", title: "Yesterday one", youtube_id: "Y0", youtube_at: "2026-11-21T02:00:00Z", channel: "Sumit" }] });
+  await put(e, "views:2026-11-22", { m1: { youtube: 340, instagram: null, facebook: null }, m0: { youtube: 77, instagram: null, facebook: null } });
   await put(e, "last_sync", "2026-11-21T00:00:00Z");  // laptop silent for long: SnipX would alert
   globalThis.fetch = fakeFetch();
   const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
-  assert.equal(sent.length, 1);  // only the summary: no Reel/backlog alerts
-  assert.match(sent[0], /🎬 AI Maker: 120 subscribers · 5,400 views/);
-  assert.match(sent[0], /• Tailor: goes public 11-23 08:00 IST/);
-  assert.match(sent[0], /• Chair: 812 views/);
-  assert.match(sent[0], /Waiting for your \/schedule: The Father's Red Thread/);
-  assert.doesNotMatch(sent[0], /Reels ready|YouTube backlog|Instagram|Posts today|📺 YouTube: 0/);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /1\. Why Ganga\? - 340 views/);
+  assert.match(sent[0], /🎬 AI Maker: 812 views\n1\. Chair - 812 views/);
+  assert.doesNotMatch(sent[0], /Yesterday|Tailor|Old|subscribers|Waiting|last seen|storage|attention|backlog|Instagram/);
+});
+
+test("test_summary_says_so_when_no_video_went_public_today", async () => {  // user, 21 Dec
+  const e = mkEnv();
+  await put(e, "snapshot", { snipx_on: false, posts: [], story: { subs: 1, views: 1, videos: [] } });
+  globalThis.fetch = fakeFetch();
+  const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
+  assert.equal(sent[0], "🌙 Today's views\nNo video went public today.");
 });
 
 test("test_commands_cover_only_mythology_and_ai_maker_while_snipx_is_off", async () => {  // user, 11 Dec

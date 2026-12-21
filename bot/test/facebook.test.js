@@ -141,14 +141,3 @@ test("test_fb_empty_200_not_success_and_pause_reports_reason", async () => {
   await put(e2, "snapshot", { fb_scheduled: items });
   assert.match(await dispatch(e2, "pause", "", NOW, { youtube: noYt, analysis: { COMMANDS: {} } }), /Facebook not configured/);
 });
-
-test("test_summary_has_per_platform_views", async () => {
-  const e = mk();
-  const now = new Date("2026-11-22T16:00:00Z"); // 21:30 IST
-  await put(e, "snapshot", { posts: [] });
-  await put(e, "views:2026-11-22", { a: { youtube: 5, instagram: 3, facebook: 2 } });
-  globalThis.fetch = fakeFetch();
-  const sent = [];
-  await tick(e, now, async (t) => { sent.push(t); });
-  assert.match(sent.join("\n"), /Views tracked: 10\n/);
-});

@@ -274,17 +274,13 @@ test("test_retry_held_when_not_paused", async () => {
   assert.equal(f2.calls.length, 0);
 });
 
-test("test_views_gc_summary_last_seen_and_one_reel_per_slot", async () => {
+test("test_views_gc_and_one_reel_per_slot", async () => {
   const e = mk();
   await put(e, "snapshot", { posts: [{ clip: "a", youtube_id: "y", youtube_at: iso(NOW - 3600000) }] });
   await e.KV.put("views:2026-10-22", "{}"); await e.KV.put("views:2026-11-10", "{}");
   await run(e, fakeFetch([["oauth2", { access_token: "a" }], ["part=statistics", { items: [] }]]));
   assert.equal(await e.KV.get("views:2026-10-22"), null);
   assert.notEqual(await e.KV.get("views:2026-11-10"), null);
-  // summary mentions last seen
-  const e2 = mk(); await put(e2, "last_sync", iso(new Date("2026-11-22T12:00:00Z")));
-  const s = await run(e2, fakeFetch(), new Date("2026-11-22T15:30:00Z"));
-  assert.match(s[0], /Laptop last seen: 17:30 IST \(4h ago\)/);
   // two entries, one slot
   const e3 = mk(); await put(e3, "ig_plan", [entry(), entry({ container_id: "c9", clip: "clipB", title: "B" })]);
   const f3 = fakeFetch(igRoutes());
@@ -359,12 +355,10 @@ test("test_fix2_C_held_retry_hourly_and_failures_to_back", async () => {
   assert.equal(attempts(), n + 1 + 4);
 });
 
-test("test_fix2_D_queue_survives_bad_slot_and_summary_ready_excludes_it", async () => {
+test("test_fix2_D_queue_survives_bad_slot_excludes_bad_slot_from_queue", async () => {
   const { dispatch } = await import("../src/commands.js");
   const e = mk();
   await put(e, "ig_plan", [entry({ slot_utc: "bad", title: "Broken" }), entry({ container_id: "g", slot_utc: "2026-11-23T10:00:00Z", title: "Good" })]);
   const out = await dispatch(e, "queue", "", NOW, {});
   assert.match(out, /Good/); assert.match(out, /invalid time - Broken/);
-  const s = await run(e, fakeFetch(), new Date("2026-11-22T15:30:00Z"));
-  assert.ok(s.some((t) => /Reels ready: 1/.test(t)));
 });
