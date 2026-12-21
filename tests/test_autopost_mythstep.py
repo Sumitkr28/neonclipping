@@ -86,16 +86,16 @@ if __name__ == "__main__":
 
 
 class MythRetry(MythStep):
-    def test_a_failed_day_is_retried_3_times_30_minutes_apart(self):
+    def test_a_failed_day_is_retried_6_times_30_minutes_apart(self):
         t0 = datetime(2026, 11, 24, 4, 0, tzinfo=timezone.utc)
         st, last = self.step(t0), t0
-        for mins in (10, 40, 80, 120, 160):  # each try fails 5 minutes after it started
+        for mins in (10, 40, 80, 120, 160, 200, 240):  # each try fails 5 minutes after it started
             st["myth"]["2026-11-24"].update(status="failed", at=autopost._iso(last + autopost.timedelta(minutes=5)))
             before, when = len(self.spawned), t0 + autopost.timedelta(minutes=mins)
             self.step(when, state=st)
             last = when if len(self.spawned) > before else last
-        self.assertEqual(len(self.spawned), 3)  # first try + retries at 40 and 80 min (10 min was too soon)
-        self.assertEqual(st["myth"]["2026-11-24"]["tries"], 3)
+        self.assertEqual(len(self.spawned), 6)  # first try + retries at 40..200 min (10 was too soon, 240 is the 7th)
+        self.assertEqual(st["myth"]["2026-11-24"]["tries"], 6)
 
 
 class MythThumb(unittest.TestCase):

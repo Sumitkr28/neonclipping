@@ -2377,6 +2377,9 @@ def _clips_ready_events(state: dict, config: dict, data: Path, home: Path, event
               f"{len(clips)} clips ready for {j.get('title') or jid}. Send /approve {jid} to post them.")
 
 
+MYTH_TRIES = 6  # 22 Dec: Gemini was overloaded for hours and 3 tries (90 min) all failed
+
+
 def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=None) -> None:
     """Once a day, from prepare_from_ist, start making the mythology Short in a detached process (the Gemini
     app clips take minutes); `myth` uploads it to the mythology channel for time_ist."""
@@ -2400,10 +2403,10 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
             return
         rec = {**rec, "tries": max(0, rec.get("tries", 1) - 1), "at": rec["retry_after"]}
         rec.pop("retry_after")
-    if rec:  # retry a failed (or crashed) day: up to 3 tries, 30 minutes apart (Gemini is often overloaded)
+    if rec:  # retry a failed (or crashed) day: up to MYTH_TRIES tries, 30 minutes apart (Gemini is often overloaded)
         # making takes 20-40 min; longer means its process died (a laptop sleep): try again (was 3 h, user 1 Dec)
         stuck = rec.get("status") == "making" and now - _parse(rec["started"]) > timedelta(minutes=75)
-        if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= 3                 or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
+        if not (rec.get("status") == "failed" or stuck) or rec.get("tries", 1) >= MYTH_TRIES or now - _parse(rec.get("at") or rec["started"]) < timedelta(minutes=30):
             return
     made[day] = {"status": "making", "started": _iso(now), "tries": (rec or {}).get("tries", 0) + 1,
                  **({"limit_told": True} if (rec or {}).get("limit_told") else {})}  # one limit message a day
@@ -2681,7 +2684,7 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
                            " Watch it, then tell Claude 'approve mythology' to start daily posts.")
     except Exception as e:
         status = {"status": "failed", "error": f"{e}"[:200], "at": _iso(datetime.now(UTC))}
-        msg = f"Mythology Short failed (will retry, up to 3 tries a day): {e}"
+        msg = f"Mythology Short failed (will retry, up to {MYTH_TRIES} tries a day): {e}"
         reset = _limit_reset(str(e), datetime.now(UTC))
         if reset:  # both accounts at their limit (user, 11 Dec): wait for the reset, tell the user once
             status.update(retry_after=_iso(reset), limit_told=True)

@@ -125,8 +125,8 @@ def _ask(http, key, model, prompt, schema=RESPONSE_SCHEMA, parse=None, timeout=R
         raise GeminiError(f"Gemini error {code}: {msg[:200]}")
     try:
         return (parse or _titles)(json.loads(out["candidates"][0]["content"]["parts"][0]["text"]))
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
-        raise GeminiError(f"{model}: reply was not the expected JSON", transient=True) from None
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:  # 22 Dec: say WHY it was rejected
+        raise GeminiError(f"{model}: reply rejected ({type(e).__name__}: {str(e)[:80]})", transient=True) from None
 
 
 def _titles(clips) -> dict:
