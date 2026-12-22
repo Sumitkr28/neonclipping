@@ -176,6 +176,9 @@ class BrowserCloses(unittest.TestCase):
                 mock.patch.dict("sys.modules", {"websocket": types.SimpleNamespace(create_connection=lambda *a, **k: WS())}):
             self.assertTrue(AS.close_chrome(9223, sleep=lambda s: None))
             self.assertEqual(sent, ["Browser.close"])
+            cookie = {"type": "iframe", "url": "https://accounts.google.com/RotateCookiesPage?origin=https%3A%2F%2Fgemini.google.com"}
+            lists[:] = [[cookie, {"type": "page", "url": "about:blank"}]]  # 22 Dec: Google's hidden iframe is not a Gemini tab
+            self.assertTrue(AS.close_chrome(9223, sleep=lambda s: None))
             lists[:] = [[{"url": "https://gemini.google.com/app"}]] * 7  # a Short really being made: left open
             self.assertFalse(AS.close_chrome(9223, sleep=lambda s: None))
 

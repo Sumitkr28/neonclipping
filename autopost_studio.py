@@ -205,7 +205,7 @@ def close_chrome(port: int = PORT, sleep=time.sleep) -> bool:
         return False
     for _ in range(7):  # a tab closed a moment ago is still listed for a while (12 Dec: browsers were left open)
         tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
-        if not any("gemini.google.com" in t.get("url", "") for t in tabs):
+        if not any(t.get("type", "page") == "page" and "gemini.google.com" in t.get("url", "") for t in tabs):  # 22 Dec: Google's hidden cookie iframe names gemini in its URL and kept Chrome open
             break
         sleep(0.5)
     else:
