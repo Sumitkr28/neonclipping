@@ -114,7 +114,7 @@ class FakePage:
         if js == M.CLICK_LABEL and arg == "^Send message$":
             self.log.append(("send", self.state["aspect"]))
         if js == M.BOX_TEXT:
-            return "x" * 40
+            return "" if any(isinstance(x, tuple) for x in self.log) else "x" * 40  # the prompt leaves the box once sent
         if js == M.RESULT:
             sent = any(isinstance(x, tuple) for x in self.log)
             return {"href": "https://gemini.google.com/app/1", "responses": int(sent), "text": self.text if sent else "",
@@ -122,6 +122,28 @@ class FakePage:
         if js == autopost_studio.FETCH:
             return base64.b64encode(self.clip).decode()
         return True
+
+
+class SendTest(unittest.TestCase):
+    def test_enter_is_pressed_when_the_click_did_nothing(self):  # user, 22 Dec: the prompt sat in the box for 5 minutes
+        class Deaf(FakePage):
+            def eval(self, js, arg=None):
+                if js == M.BOX_TEXT:
+                    return "" if "Enter" in self.log else "x" * 40
+                if js == M.CLICK_LABEL:
+                    return True  # clicked, but Gemini ignored it
+                return True
+
+            def send(self, method, **params):
+                if method == "Input.dispatchKeyEvent" and params["type"] == "keyDown":
+                    self.log.append("Enter")
+                return {}
+        page = Deaf()
+        M._send(page, lambda s: None)
+        self.assertIn("Enter", page.log)
+        page2 = FakePage()  # a normal click: no Enter needed
+        M._send(page2, lambda s: None)
+        self.assertNotIn("Input.dispatchKeyEvent", page2.log)
 
 
 def synth(path: Path, size: str, seconds: float, audio=True):

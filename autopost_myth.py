@@ -420,6 +420,26 @@ GRAB_IMAGE = """(() => { const r = [...document.querySelectorAll('model-response
   c.getContext('2d').drawImage(i, 0, 0); return c.toDataURL('image/png').split(',')[1]; })()"""  # blob: images cannot be fetched
 
 
+FOCUS_BOX = "(() => { const t = document.querySelector('div[role=textbox]'); if (t) t.focus(); return !!t; })()"
+
+
+def _send(page, sleep=time.sleep) -> None:
+    """Press Gemini's Send button and make sure the prompt really left the box. 22 Dec: the page sometimes ignored the
+    script's click (the prompt sat in the box and the run waited 5 minutes for an image): then Enter is pressed."""
+    for attempt in range(3):
+        if attempt == 0 or not page.eval(FOCUS_BOX):
+            if not page.eval(CLICK_LABEL, "^Send message$"):
+                raise MythError("no 'Send message' button on the Gemini page")
+        else:
+            for kind in ("keyDown", "keyUp"):
+                page.send("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13,
+                          **({"text": "\r"} if kind == "keyDown" else {}))
+        sleep(3)
+        if len((page.eval(BOX_TEXT) or "").strip()) < 20:  # the box is empty again: it was sent
+            return
+    raise MythError("Gemini did not take the prompt: Send and Enter both did nothing")
+
+
 def _open_gemini(page, sleep=time.sleep, tries: int = 6) -> None:
     """Open the Gemini app and focus its prompt box, waiting up to tries*5 s: a slow load once failed a thumbnail."""
     page.send("Page.navigate", url="https://gemini.google.com/app")
@@ -448,8 +468,7 @@ def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int 
         _open_gemini(page, sleep)
         page.send("Input.insertText", text=prompt)
         sleep(1)
-        if not page.eval(CLICK_LABEL, "^Send message$"):
-            raise MythError("no 'Send message' button on the Gemini page")
+        _send(page, sleep)
         for _ in range(max(1, wait // 5)):
             sleep(5)
             data = page.eval(GRAB_IMAGE)
@@ -481,8 +500,7 @@ def ask_gemini_app(question: str, page=None, sleep=time.sleep, wait: int = 180) 
         _open_gemini(page, sleep)
         page.send("Input.insertText", text=question)
         sleep(1)
-        if not page.eval(CLICK_LABEL, "^Send message$"):
-            raise MythError("no 'Send message' button on the Gemini page")
+        _send(page, sleep)
         last = ""
         for _ in range(max(1, wait // 5)):
             sleep(5)
@@ -521,8 +539,7 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
         if len((page.eval(BOX_TEXT) or "").strip()) < 20:
             raise MythError("the prompt did not reach Gemini's prompt box")
         before = (page.eval(RESULT) or {}).get("responses", 0)
-        if not page.eval(CLICK_LABEL, "^Send message$"):
-            raise MythError("no 'Send message' button on the Gemini page")
+        _send(page, sleep)
         r, odd, started = {}, 0, time.monotonic()
         while time.monotonic() - started < wait:
             sleep(POLL)
