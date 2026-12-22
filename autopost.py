@@ -2479,7 +2479,14 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
                 img = app.gemini_image(myth_thumb_prompt(rec.get("title", ""), rec.get("thumb_scene", ""), rec.get("thumb_text", "")),
                                        data / "studio_thumbs" / f"myth_{rec['video_id']}.png")
                 Image.open(img).convert("RGB").save(out, "JPEG", quality=92)
-                yt.set_thumbnail(home / "mythology", rec["video_id"], out)
+                for n in range(3):  # 22 Dec: the laptop's link to Google drops now and then; do not redraw the image for that
+                    try:
+                        yt.set_thumbnail(home / "mythology", rec["video_id"], out)
+                        break
+                    except Exception:
+                        if n == 2:
+                            raise
+                        time.sleep(20)
                 rec["thumb"] = True
                 img.unlink(missing_ok=True)
                 out.unlink(missing_ok=True)

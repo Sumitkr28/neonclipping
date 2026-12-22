@@ -2,6 +2,7 @@ import json
 import tempfile
 import types
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -233,6 +234,28 @@ class MythHookThumbnail(unittest.TestCase):
             self.assertEqual((len(drawn), set_), (2, [("V1", ".jpg"), ("V2", ".jpg")]))
             self.assertTrue(state["myth"]["2026-12-03"]["thumb"])
             self.assertIn("Hanuman faces Lankini.", drawn[1])  # the story's own hook reaches the Gemini app
+
+
+class HookThumbnailNetwork(unittest.TestCase):
+    def test_a_dropped_upload_is_retried_without_redrawing(self):  # user, 22 Dec: SSLEOFError on the token call
+        from PIL import Image
+        drawn, tries = [], []
+
+        def draw(prompt, out):
+            out.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (64, 64)).save(out); drawn.append(1)
+            return out
+
+        def set_thumbnail(home, vid, img):
+            tries.append(1)
+            if len(tries) < 3:
+                raise OSError("SSL: UNEXPECTED_EOF_WHILE_READING")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(autopost.time, "sleep", lambda s: None):
+            state = {"myth": {"2026-12-05": {"status": "uploaded", "video_id": "V2", "title": "x", "thumb_scene": "Hanuman."}}}
+            autopost._myth_thumb_step(state, {"mythology": {"thumb": "gemini_app"}}, Path(d), Path(d), lambda m: None,
+                                      studio=types.SimpleNamespace(close_chrome=lambda: None),
+                                      yt=types.SimpleNamespace(set_thumbnail=set_thumbnail),
+                                      app=types.SimpleNamespace(gemini_image=draw))
+            self.assertEqual((len(drawn), len(tries), state["myth"]["2026-12-05"].get("thumb")), (1, 3, True))
 
 
 class EveryOtherDay(unittest.TestCase):
