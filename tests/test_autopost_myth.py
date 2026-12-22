@@ -104,15 +104,17 @@ class FakePage:
 
     def send(self, method, **params):
         self.log.append(method)
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":  # the real click on Send
+            self.log.append(("send", self.state["aspect"]))
         return {}
 
     def eval(self, js, arg=None):
         if js == M.STATE:
             return dict(self.state)
+        if js == M.SEND_RECT:
+            return {"x": 10, "y": 10}
         if js == M.CLICK_OPTION and arg == "Portrait":
             self.state["aspect"] = "Aspect ratio, Portrait (9:16)"
-        if js == M.CLICK_LABEL and arg == "^Send message$":
-            self.log.append(("send", self.state["aspect"]))
         if js == M.BOX_TEXT:
             return "" if any(isinstance(x, tuple) for x in self.log) else "x" * 40  # the prompt leaves the box once sent
         if js == M.RESULT:
@@ -125,25 +127,26 @@ class FakePage:
 
 
 class SendTest(unittest.TestCase):
-    def test_enter_is_pressed_when_the_click_did_nothing(self):  # user, 22 Dec: the prompt sat in the box for 5 minutes
+    def test_real_click_then_enter_when_gemini_ignores_it(self):  # user, 22 Dec: the prompt sat in the box for 5 minutes
         class Deaf(FakePage):
             def eval(self, js, arg=None):
                 if js == M.BOX_TEXT:
                     return "" if "Enter" in self.log else "x" * 40
-                if js == M.CLICK_LABEL:
-                    return True  # clicked, but Gemini ignored it
-                return True
+                return {"x": 1, "y": 1} if js == M.SEND_RECT else True
 
             def send(self, method, **params):
                 if method == "Input.dispatchKeyEvent" and params["type"] == "keyDown":
                     self.log.append("Enter")
+                self.log.append(method)
                 return {}
         page = Deaf()
         M._send(page, lambda s: None)
         self.assertIn("Enter", page.log)
-        page2 = FakePage()  # a normal click: no Enter needed
+        self.assertEqual(page.log.count("Input.dispatchMouseEvent"), 6)  # two real clicks first
+        page2 = FakePage()  # a click that works: no Enter needed
         M._send(page2, lambda s: None)
         self.assertNotIn("Input.dispatchKeyEvent", page2.log)
+        self.assertEqual([x for x in page2.log if isinstance(x, tuple)], [("send", "Aspect ratio, Landscape (16:9)")])
 
 
 def synth(path: Path, size: str, seconds: float, audio=True):

@@ -421,23 +421,32 @@ GRAB_IMAGE = """(() => { const r = [...document.querySelectorAll('model-response
 
 
 FOCUS_BOX = "(() => { const t = document.querySelector('div[role=textbox]'); if (t) t.focus(); return !!t; })()"
+SEND_RECT = """(() => { const b = [...document.querySelectorAll('button')].find(e => /^Send message$/.test(e.getAttribute('aria-label') || ''));
+  if (!b) return null; const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()"""
 
 
 def _send(page, sleep=time.sleep) -> None:
-    """Press Gemini's Send button and make sure the prompt really left the box. 22 Dec: the page sometimes ignored the
-    script's click (the prompt sat in the box and the run waited 5 minutes for an image): then Enter is pressed."""
+    """Send the typed prompt and make sure it left the box. 22 Dec: Gemini now ignores a script's button.click() (the
+    prompt sat in the box and the run waited 5 minutes for an image), so a real mouse click is used on the button,
+    then Enter; each is checked by the box emptying."""
+    page.send("Emulation.setFocusEmulationEnabled", enabled=True)  # the window may be minimised: act as if focused
+    page.send("Page.bringToFront")
     for attempt in range(3):
-        if attempt == 0 or not page.eval(FOCUS_BOX):
-            if not page.eval(CLICK_LABEL, "^Send message$"):
+        if attempt < 2:
+            where = page.eval(SEND_RECT)
+            if not where:
                 raise MythError("no 'Send message' button on the Gemini page")
+            for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                page.send("Input.dispatchMouseEvent", type=kind, x=where["x"], y=where["y"], button="left", clickCount=1)
         else:
+            page.eval(FOCUS_BOX)
             for kind in ("keyDown", "keyUp"):
                 page.send("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13,
                           **({"text": "\r"} if kind == "keyDown" else {}))
         sleep(3)
         if len((page.eval(BOX_TEXT) or "").strip()) < 20:  # the box is empty again: it was sent
             return
-    raise MythError("Gemini did not take the prompt: Send and Enter both did nothing")
+    raise MythError("Gemini did not take the prompt: a mouse click and Enter both did nothing")
 
 
 def _open_gemini(page, sleep=time.sleep, tries: int = 6) -> None:
