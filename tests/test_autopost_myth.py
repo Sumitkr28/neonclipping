@@ -206,6 +206,11 @@ class ClipTest(Temp):
             self.run_clip(FakePage(text="I can't generate that video."))
         self.assertFalse(e.exception.resume)
 
+    def test_a_bare_gemini_said_label_is_not_a_refusal(self):  # 22 Dec: "Gemini did not make the clip: Gemini said"
+        with self.assertRaises(M.MythError) as e:
+            self.run_clip(FakePage(text="Gemini said"), wait=1)
+        self.assertNotIn("did not make the clip", str(e.exception))
+
     @unittest.skipUnless(FFMPEG, "ffmpeg missing")
     def test_portrait_clip_is_saved_and_landscape_rejected(self):
         portrait, landscape = self.dir / "p.mp4", self.dir / "l.mp4"

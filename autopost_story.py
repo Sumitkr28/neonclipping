@@ -50,7 +50,14 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "vidaai she kneels and kisses his hands as he cries; ending line: 'Every stitch was her father's love.' "
         "The best stories have a hidden love or a quiet sacrifice that is shown first and discovered later, so the "
         "twist hits hard.",
-        *([f"Theme: {idea}"] if idea else ["Theme: an Indian wedding or family moment with an emotional twist."]),
+        # user (23 Dec): the story was approved but "next time humanity, emotional videos, not only wedding-related ones"
+        "Do NOT make it a wedding story: weddings have been done too often. Choose a human, emotional moment from "
+        "everyday life instead, e.g. a stranger's kindness, a poor child, a street seller or rickshaw puller, old "
+        "parents, a teacher, a soldier, a nurse, a stray animal or a neighbour who helps. Like this one: on a rainy "
+        "evening a tired tea-seller gives his only umbrella to a small schoolgirl and walks home soaked; next day her "
+        "mother brings him a hot meal; ending line: 'Kindness always finds its way back.'",
+        *([f"Theme: {idea}"] if idea else ["Theme: humanity: an act of kindness, sacrifice or compassion between ordinary "
+                                           "people, with an emotional twist."]),
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
         "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
         "music, only natural sounds.",

@@ -569,6 +569,7 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
             if r.get("src"):
                 break
             text = r.get("text", "") if r.get("responses", 0) > before else ""
+            text = re.sub(r"^\s*Gemini said\s*", "", text)  # 22 Dec: a bare "Gemini said" label while it starts is not a refusal
             if LIMIT_WORDS.search(text):
                 raise MythError(f"Gemini video limit: {text[:200]}")
             odd = odd + 1 if text and not PROGRESS.search(text) else 0
