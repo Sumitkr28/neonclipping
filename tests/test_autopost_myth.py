@@ -126,6 +126,27 @@ class FakePage:
         return True
 
 
+class ImageRetryTest(unittest.TestCase):
+    def test_an_error_answer_is_asked_again_in_a_fresh_chat(self):  # user, 22 Dec: "I encountered an error doing what you asked"
+        import base64 as b64
+
+        class Page:
+            def __init__(self): self.opened, self.sent = 0, 0
+            def send(self, method, **kw):
+                if method == "Page.navigate": self.opened += 1
+                return {}
+            def eval(self, js, arg=None):
+                if js == M.TYPE_BOX: return True
+                if js == M.SEND_RECT: return {"x": 1, "y": 1}
+                if js == M.BOX_TEXT: return ""
+                if js == M.GRAB_IMAGE: return b64.b64encode(b"png").decode() if self.opened >= 2 else None
+                if js == M.LAST_ANSWER: return "I encountered an error doing what you asked. Could you try again?"
+                return True
+        page, out = Page(), Path(tempfile.mkdtemp()) / "t.png"
+        M.gemini_image("p", out, page=page, sleep=lambda s: None)
+        self.assertEqual((page.opened, out.read_bytes()), (2, b"png"))
+
+
 class SendTest(unittest.TestCase):
     def test_real_click_then_enter_when_gemini_ignores_it(self):  # user, 22 Dec: the prompt sat in the box for 5 minutes
         class Deaf(FakePage):

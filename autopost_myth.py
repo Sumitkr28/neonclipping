@@ -463,6 +463,10 @@ def _open_gemini(page, sleep=time.sleep, tries: int = 6) -> None:
     raise MythError("could not focus Gemini's prompt box (signed out?)")
 
 
+IMAGE_TRIES = 3
+GEMINI_OOPS = re.compile(r"encountered an error|something went wrong|try again", re.I)
+
+
 def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = 300) -> Path:
     """Have the user's Gemini app (AI Pro) draw one image for `prompt` and save it as PNG at `out` (user, 25 Nov:
     thumbnails from the Gemini app, 9:16, like the mythology videos). About 15-20 s per image."""
@@ -474,20 +478,27 @@ def gemini_image(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int 
         except (autopost_studio.StudioError, OSError) as e:
             raise MythError(f"the Studio Chrome is not reachable: {e}") from None
     try:
-        _open_gemini(page, sleep)
-        page.send("Input.insertText", text=prompt)
-        sleep(1)
-        _send(page, sleep)
-        for _ in range(max(1, wait // 5)):
-            sleep(5)
-            data = page.eval(GRAB_IMAGE)
-            if data:
-                sleep(4)  # let the full-size image replace the preview
-                data = page.eval(GRAB_IMAGE) or data
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(base64.b64decode(data))
-                return out
-        raise MythError("Gemini drew no image in time (daily image limit, or it declined the prompt)")
+        for _ in range(IMAGE_TRIES):  # 22 Dec: Gemini sometimes answers "I encountered an error ... try again": ask again, fresh chat
+            _open_gemini(page, sleep)
+            page.send("Input.insertText", text=prompt)
+            sleep(1)
+            _send(page, sleep)
+            oops = False
+            for _ in range(max(1, wait // 5)):
+                sleep(5)
+                data = page.eval(GRAB_IMAGE)
+                if data:
+                    sleep(4)  # let the full-size image replace the preview
+                    data = page.eval(GRAB_IMAGE) or data
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(base64.b64decode(data))
+                    return out
+                oops = bool(GEMINI_OOPS.search(page.eval(LAST_ANSWER) or ""))
+                if oops:
+                    break
+            if not oops:
+                raise MythError("Gemini drew no image in time (daily image limit, or it declined the prompt)")
+        raise MythError("Gemini answered with an error three times: 'I encountered an error doing what you asked'")
     finally:
         if own:
             page.close()
