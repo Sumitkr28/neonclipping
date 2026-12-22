@@ -153,9 +153,11 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         # user (10 Dec): a click-worthy thumbnail like the 11 Dec one: Hanuman vs Lankini and 'एक मुक्का!'
         "- thumb_text: the thumbnail hook: 2-3 Hindi (Devanagari) words that make people curious to watch, not "
         "the title and not giving the ending away, e.g. 'एक मुक्का!' or 'सुरसा का मुंह!'.",
-        "- thumb_scene: one English sentence for the thumbnail picture: the hero face to face with the story's "
-        "opponent (or the story's biggest moment if there is none), both faces large and close to the camera and "
-        "filling the frame, their looks, the setting, the emotion (the hero calm, fearless and divine).",
+        # user (22 Dec): the best Short's thumbnail was its own frame, no caption: Surasa's huge open mouth over a glowing Hanuman
+        "- thumb_scene: one English sentence for the thumbnail picture (it carries NO text): the story's most shocking, "
+        "curiosity-making frame, caught mid-action, e.g. 'a giant sea-serpent demoness with her huge mouth wide open "
+        "over the sea facing a glowing, fearless Hanuman'. Both faces large and close, filling the frame, their "
+        "looks and the emotion. Never the story's ending.",
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",

@@ -212,8 +212,9 @@ class MythHookThumbnail(unittest.TestCase):
         self.assertIn("Lord Ganesha", p)
         face_off = autopost.myth_thumb_prompt("जब लंकिनी ने मार्ग रोका! 👹", "Hanuman face to face with Lankini.", "एक मुक्का!")
         self.assertIn("Hanuman face to face with Lankini.", face_off)  # user (10 Dec): hero vs opponent, 2-3 words
-        self.assertIn("spelled exactly: 'एक मुक्का!'", face_off)
-        self.assertNotIn("लंकिनी", face_off)  # the hook replaces the long title text
+        self.assertNotIn("एक मुक्का!", face_off)  # user (22 Dec): the picture carries no text
+        self.assertIn("no text", face_off)
+        self.assertNotIn("लंकिनी", face_off)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             drawn, set_ = [], []

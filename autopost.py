@@ -2443,14 +2443,16 @@ FONT = ("Huge bold Hindi title lettering in a stylish decorative display font, 3
 
 def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
     """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec). With the
-    story's thumb_scene and thumb_text (user, 10 Dec: like the 11 Dec Hanuman vs Lankini 'एक मुक्का!' one): the
-    hero face to face with the opponent, movie-poster look, 2-3 big words."""
-    if scene and text:
-        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story. "
-                "Photorealistic, cinematic epic movie-poster look, dramatic lighting, very high contrast, rich saturated "
-                f"colours. {scene.strip()} {FONT} at the top, spelled "
-                f"exactly: '{text.strip()}'. Reverent and devotional, true to traditional iconography, no gore. "
-                "No other text, no logo, no watermark.")
+    story's thumb_scene (user, 22 Dec: no text, a shocking frame like the best Short's): the hero face to face with
+    the opponent in the video's own 3D-animated look."""
+    if scene:  # user (22 Dec): like the best Short's own frame (Surasa's huge open mouth over a glowing Hanuman): no text
+        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story, "
+                "in the same stylised 3D-animated cinematic look as the story's video: glossy, rich saturated colours, "
+                "bright dramatic lighting, big expressive faces. "
+                f"{scene.strip()} The most shocking, curiosity-making moment, caught mid-action: giant scale, a huge open "
+                "mouth or blazing divine power, the hero glowing and fearless, both characters large and close, filling "
+                "the whole frame. Do not show how the story ends. Reverent and devotional, true to traditional "
+                "iconography, no gore. Absolutely no text, no letters, no captions, no logo, no watermark.")
     question = (title.split("?")[0] + "?") if "?" in title else title.split("!")[0]
     story = re.sub(r"#\S+", "", title.split("?")[-1] if "?" in title else title).strip(" 😱🏹🚩🤯🔥")
     return ("Vertical 9:16 YouTube Shorts thumbnail for a Hindi Hindu-mythology story. Cinematic, photorealistic "
