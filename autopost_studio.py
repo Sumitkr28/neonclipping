@@ -55,6 +55,14 @@ def ensure_chrome(port: int = PORT, launch=subprocess.Popen, profile: str = PROF
     raise StudioError("the Studio Chrome did not start")
 
 
+REPLY_WAIT = 120  # seconds one DevTools command may take (a clip download inside the page is the longest)
+
+try:
+    from websocket import WebSocketTimeoutException as websocket_timeout
+except ImportError:  # websocket-client missing: Page() fails with its own message
+    websocket_timeout = TimeoutError
+
+
 class Page:
     """One Chrome tab over the DevTools protocol (websocket-client, already installed with yt-dlp)."""
 
@@ -72,8 +80,17 @@ class Page:
     def send(self, method: str, **params):
         self.n += 1
         self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        end = time.monotonic() + REPLY_WAIT
         while True:
-            m = json.loads(self.ws.recv())
+            # 22 Dec: a reply that never came froze a whole run (it held the run lock for good): give up and say where
+            left = end - time.monotonic()
+            if left <= 0:
+                raise StudioError(f"{method}: Chrome gave no reply in {REPLY_WAIT} s")
+            self.ws.settimeout(min(left, 90))
+            try:
+                m = json.loads(self.ws.recv())
+            except websocket_timeout:
+                raise StudioError(f"{method}: Chrome gave no reply in {REPLY_WAIT} s") from None
             if m.get("id") == self.n:
                 if "error" in m:
                     raise StudioError(f"{method}: {m['error'].get('message')}")
