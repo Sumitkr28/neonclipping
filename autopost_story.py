@@ -303,7 +303,8 @@ def channel_update(story_home: Path, data: Path, svc=None) -> dict:
     n = lambda d, k: int(d.get(k) or 0)  # noqa: E731
     return {"subs": n(ch["statistics"], "subscriberCount"), "views": n(ch["statistics"], "viewCount"),
             "videos": [{"name": names.get(v["id"]) or f"Short of {v['snippet']['publishedAt'][:10]}",
-                        "views": n(v["statistics"], "viewCount"), "publish_at": v["status"].get("publishAt", "")}
+                        "views": n(v["statistics"], "viewCount"), "publish_at": v["status"].get("publishAt", ""),
+                        "published": v["snippet"].get("publishedAt", "")}  # 22 Dec: YouTube drops publishAt once public
                        for v in vids]}
 
 

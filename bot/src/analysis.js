@@ -101,7 +101,8 @@ export function storyLines(s, now) {
 // AI Maker videos that went public today (India day), with their views: the daily summary (user, 21 Dec)
 export function todayStoryLines(s, now) {
   const day = istDay(now);
-  const vids = ((s && s.videos) || []).filter((v) => v.publish_at && new Date(v.publish_at) <= now && istDay(new Date(v.publish_at)) === day);
+  // YouTube drops publishAt once a video is public (22 Dec): then its real publish time is `published`
+  const vids = ((s && s.videos) || []).filter((v) => { const t = v.publish_at || v.published; return t && new Date(t) <= now && istDay(new Date(t)) === day; });
   if (!vids.length) return [];
   return [`🎬 AI Maker: ${n(vids.reduce((t, v) => t + (v.views || 0), 0))} views`, ...vids.map((v, i) => `${i + 1}. ${brief(v.name)} - ${n(v.views)} views`)];
 }

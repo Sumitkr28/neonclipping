@@ -255,6 +255,7 @@ class ChannelUpdate(unittest.TestCase):  # user (11 Dec): the bot tells AI Maker
         u = S.channel_update(data, data, svc=svc)
         self.assertEqual((u["subs"], u["views"]), (12, 340))
         self.assertEqual([(v["name"], v["views"]) for v in u["videos"]], [("Tailor", 5), ("Short of 2026-12-09", 0)])
+        self.assertEqual(u["videos"][1]["published"], "2026-12-09T12:00:00Z")
         state = {"jobs": {}, "posts": {}, "skipped": {}, "story_update": u}
         snap = autopost.build_sync_payload(state, {**autopost.DEFAULT_CONFIG, "youtube_enabled": False,
                                                    "instagram_enabled": False}, data, data,

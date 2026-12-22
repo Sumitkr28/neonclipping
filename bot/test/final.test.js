@@ -262,7 +262,9 @@ test("test_summary_is_only_todays_videos_and_views_of_both_channels", async () =
   const e = mkEnv();
   const story = { subs: 120, views: 5400, waiting: ["The Father's Red Thread"], limit_until: "",
     videos: [{ name: "Tailor", views: 0, publish_at: "2026-11-23T02:30:00Z" }, { name: "Chair", views: 812, publish_at: "2026-11-22T02:30:00Z" },
-      { name: "Old", views: 99, publish_at: "2026-11-20T02:30:00Z" }] };
+      { name: "Old", views: 99, publish_at: "2026-11-20T02:30:00Z" },
+      { name: "Public", views: 239, publish_at: "", published: "2026-11-22T02:30:00Z" },  // went public today: YouTube dropped publishAt
+      { name: "Earlier", views: 50, publish_at: "", published: "2026-11-21T02:30:00Z" }] };
   await put(e, "snapshot", { snipx_on: false, story, youtube: { backlog_until: "2026-11-22T10:00:00Z" }, posts: [
     { clip: "m1", job: "mythology", title: "Why Ganga?", youtube_id: "Y1", youtube_at: "2026-11-22T02:00:00Z", channel: "Sumit" },
     { clip: "m0", job: "mythology", title: "Yesterday one", youtube_id: "Y0", youtube_at: "2026-11-21T02:00:00Z", channel: "Sumit" }] });
@@ -272,8 +274,8 @@ test("test_summary_is_only_todays_videos_and_views_of_both_channels", async () =
   const sent = []; await tick(e, new Date("2026-11-22T15:30:00Z"), async (t) => { sent.push(t); });
   assert.equal(sent.length, 1);
   assert.match(sent[0], /1\. Why Ganga\? - 340 views/);
-  assert.match(sent[0], /🎬 AI Maker: 812 views\n1\. Chair - 812 views/);
-  assert.doesNotMatch(sent[0], /Yesterday|Tailor|Old|subscribers|Waiting|last seen|storage|attention|backlog|Instagram/);
+  assert.match(sent[0], /🎬 AI Maker: 1,051 views\n1\. Chair - 812 views\n2\. Public - 239 views/);
+  assert.doesNotMatch(sent[0], /Yesterday|Tailor|Old|Earlier|subscribers|Waiting|last seen|storage|attention|backlog|Instagram/);
 });
 
 test("test_summary_says_so_when_no_video_went_public_today", async () => {  // user, 21 Dec
