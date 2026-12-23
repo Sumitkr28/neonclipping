@@ -57,7 +57,7 @@ class MythStep(unittest.TestCase):
         self.assertEqual(up["home"], self.home / "mythology")
         self.assertEqual((up["language"], up["audio_language"], up["synthetic"], up["category"]), ("en", "hi", True, "24"))  # 23 Dec: like the October hits
         self.assertEqual(autopost._iso(up["pub"]), "2026-11-24T13:30:00Z")  # 19:00 IST
-        self.assertEqual(up["tags"], ["shiva", "mahadev"])
+        self.assertEqual(up["tags"][:3], ["shiva", "mahadev", "mythology"])  # the story's tags first, then the channel's
         self.assertIn("कथा\n#shiva #mahadev\n", up["desc"])  # story hashtags, then the user's fixed block (29 Nov)
         self.assertTrue(up["desc"].endswith("#viral #viralnow #trending"))
         self.assertFalse(video.exists())  # uploaded: the file is removed from D:
