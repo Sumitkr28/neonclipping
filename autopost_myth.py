@@ -8,6 +8,7 @@ A run that stops halfway (a video limit, a sign-in) keeps its story and finished
 it, so scarce video quota is never spent twice on the same scene.
 """
 import base64
+import itertools
 import json
 import re
 import subprocess
@@ -136,11 +137,16 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "builds, and the scene ENDS on a cliffhanger line that promises a shock ('पर तभी जो हुआ, उसने सबको चौंका दिया' "
         "- vary the words); 3) the shocking turn: the dramatic moment that changes everything; 4) the answer revealed in "
         "one clear line from the scripture, then a devotional line asking viewers to comment, e.g. "
-        "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!', and the very "
-        "last words echo the opening question so the Short loops and people replay it.",
+        "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
+        # user (23 Dec): "same scene and line similar 3-4 times, I want a story"
+        "It must be a real STORY that moves forward, with a beginning, a middle and an end: every scene is a DIFFERENT "
+        "moment, in a DIFFERENT place or situation, where something NEW happens that the scenes before did not show (a "
+        "new event, a new arrival, a new reveal). Never show the same action, place or camera shot twice, and never say "
+        "the same thing twice: every narration line adds NEW information and never repeats or rephrases an earlier line "
+        "(the hook question is asked once, and only answered at the end).",
         "Exactly one scene (the 2nd) is a character speaking in their own voice: a threat, challenge, "
         "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
-        "Every scene shows a big visual change: a transformation, a giant form, a flight, a clash, divine light.",
+        "Every scene shows a DIFFERENT striking visual (a transformation, a giant form, a flight, a clash, divine light), never the same one twice.",
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
         "- title: the mystery as a Hindi (Devanagari) curiosity QUESTION (कौन / क्यों / कैसे / क्या) ending with '?', "
@@ -186,6 +192,11 @@ def _tag(t: str) -> str:
     return f"#{t}" if t else ""
 
 
+def _similar(a: str, b: str) -> float:
+    import difflib
+    return difflib.SequenceMatcher(None, _norm(a), _norm(b)).ratio()
+
+
 def parse_story(answer: dict, recent=()) -> dict:
     """The validated story, or ValueError (autopost_gemini then tries the next model)."""
     scenes = answer.get("scenes") or []
@@ -195,6 +206,9 @@ def parse_story(answer: dict, recent=()) -> dict:
                "speaker": str(s.get("speaker") or "").strip() or "narrator"} for s in scenes]
     if not all(s["video"] and DEVANAGARI.search(s["narration"]) for s in scenes):
         raise ValueError("a scene lacks a video prompt or a Hindi narration line")
+    for a, b in itertools.combinations(scenes, 2):  # user (23 Dec): the same scene and line 3-4 times
+        if _similar(a["narration"], b["narration"]) > 0.55 or _similar(a["video"], b["video"]) > 0.75:
+            raise ValueError("two scenes repeat each other")
     title, episode = str(answer.get("title") or "").strip(), str(answer.get("episode") or "").strip()
     if not DEVANAGARI.search(title) or len(title) > TITLE_MAX:
         raise ValueError("title is not Hindi or is too long")

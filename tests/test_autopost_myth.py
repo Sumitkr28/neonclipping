@@ -15,13 +15,17 @@ SCRATCH = ROOT / "data" / "myth" / "tests"  # git-ignored, on D: like everything
 FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 HINDI = "कैलाश पर्वत पर भगवान शिव गहरे ध्यान में लीन थे। तभी एक अद्भुत घटना हुई!"
+LINES = ["कैलाश पर्वत पर भगवान शिव गहरे ध्यान में लीन थे।", "तभी देवताओं ने आकर शिव जी से सहायता की गुहार लगाई।",
+         "गणेश जी ने माता पिता की परिक्रमा करके पूरा ब्रह्मांड जीत लिया।", "सच्ची भक्ति सबसे बड़ी शक्ति है, कमेंट में हर हर महादेव लिखें!"]
+VIDEOS = ["Shiva meditating on snowy Kailash at dawn", "Gods arriving in a golden chariot at a stormy palace gate",
+          "Ganesha circling his parents inside a glowing divine mandala", "Ganesha holding the winning mango as the sky blooms"]
 
 
 def story_answer(**over):
     a = {"episode": "Ganesha circles his parents", "title": "गणेश जी ने कैसे जीत लिया ब्रह्मांड? 🌍",
          "description": "माता-पिता ही संसार हैं।\nक्या आप मानते हैं?", "hashtags": ["ganesha", "#bhakti", "# shorts", "#mahabharata"],
          "characters": "Ganesha: elephant head, golden skin, red dhoti.",
-         "scenes": [{"video": f"Scene {n} on Kailash", "narration": HINDI} for n in range(M.SCENES)]}
+         "scenes": [{"video": VIDEOS[n], "narration": LINES[n]} for n in range(M.SCENES)]}
     a.update(over)
     return a
 
@@ -51,6 +55,14 @@ class Temp(unittest.TestCase):
 
 
 class StoryTest(Temp):
+    def test_scenes_that_repeat_each_other_are_rejected(self):  # user, 23 Dec: "same scene and line similar 3-4 times"
+        same_line = story_answer(scenes=[{"video": VIDEOS[n], "narration": LINES[0]} for n in range(M.SCENES)])
+        same_shot = story_answer(scenes=[{"video": VIDEOS[0] + " " * n, "narration": LINES[n]} for n in range(M.SCENES)])
+        for bad in (same_line, same_shot):
+            with self.assertRaisesRegex(ValueError, "repeat each other"):
+                M.parse_story(bad)
+        M.parse_story(story_answer())  # distinct beats pass
+
     def test_valid_story_is_parsed(self):
         s = M.write_story(self.home, ["m1"], [], http=Http(reply(story_answer())))
         self.assertEqual(len(s["scenes"]), M.SCENES)
