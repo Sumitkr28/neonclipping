@@ -249,6 +249,21 @@ class MythHookThumbnail(unittest.TestCase):
             self.assertIn("Hanuman faces Lankini.", drawn[1])  # the story's own hook reaches the Gemini app
 
 
+class HookThumbnailChromeNotReady(unittest.TestCase):
+    def test_chrome_not_reachable_does_not_use_up_a_try(self):  # 23 Dec: 3 tries burnt in 3 minutes while Chrome was closing
+        import autopost_myth
+
+        def draw(prompt, out):
+            raise autopost_myth.MythError("the Studio Chrome is not reachable: closed")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(autopost.time, "sleep", lambda s: None):
+            state = {"myth": {"2026-12-05": {"status": "uploaded", "video_id": "V2", "title": "x", "thumb_scene": "Hanuman."}}}
+            autopost._myth_thumb_step(state, {"mythology": {"thumb": "gemini_app"}}, Path(d), Path(d), lambda m: None,
+                                      studio=types.SimpleNamespace(close_chrome=lambda: None), yt=types.SimpleNamespace(),
+                                      app=types.SimpleNamespace(gemini_image=draw))
+            rec = state["myth"]["2026-12-05"]
+            self.assertEqual((rec["thumb_tries"], rec["thumb_unreach"]), (0, 1))
+
+
 class HookThumbnailNetwork(unittest.TestCase):
     def test_a_dropped_upload_is_retried_without_redrawing(self):  # user, 22 Dec: SSLEOFError on the token call
         from PIL import Image

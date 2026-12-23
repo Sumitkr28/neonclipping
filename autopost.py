@@ -2509,6 +2509,10 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
             log(f"Mythology thumbnail set for {day} (design {best + 1} of {len(designs)})")
         except Exception as e:
             log(f"Mythology thumbnail for {day} failed (try {rec['thumb_tries']}): {e!r}")
+            if "not reachable" in str(e) and rec.get("thumb_unreach", 0) < 4:  # 23 Dec: Chrome was still closing, not Gemini's fault
+                rec["thumb_unreach"] = rec.get("thumb_unreach", 0) + 1
+                rec["thumb_tries"] -= 1
+                time.sleep(20)
         finally:
             try:
                 studio.close_chrome()
