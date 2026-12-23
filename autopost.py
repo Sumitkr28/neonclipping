@@ -2421,12 +2421,12 @@ def myth_day(m: dict, d) -> bool:
 
 
 def myth_target(state: dict, config: dict, now: datetime):
-    """The first day (today, tomorrow) whose mythology Short is not uploaded yet and can still go out on time.
-    Once today's exists this is tomorrow, so a Short is always ready a day ahead (user's choice)."""
+    """The first day (today, tomorrow, the day after) whose mythology Short is not uploaded yet and can still go out on
+    time. Once today's and tomorrow's exist this is the day after, so Shorts are ready up to two days ahead."""
     m = config.get("mythology") or {}
     h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
     today = now.astimezone(IST).date()
-    for d in (today, today + timedelta(days=1)):
+    for d in (today, today + timedelta(days=1), today + timedelta(days=2)):  # 23 Dec: two days ahead = a buffer for Gemini failures
         if not myth_day(m, d):
             continue
         pub = datetime(d.year, d.month, d.day, h, mi, tzinfo=IST)

@@ -21,7 +21,7 @@ import autopost_gemini as G
 import autopost_studio
 import encoders
 
-SCENES = 3  # ~30 s (user, 11 Dec: 30 s only, a strong 3-second hook; was 6 / ~60 s from 3 Dec)
+SCENES = 4  # ~40 s (user, 23 Dec: "make 40 sec video"; was 3 / ~30 s from 11 Dec, 6 / ~60 s before)
 TITLE_MAX = 48  # asked for ~40 (user, 14 Dec: 'title not so long')
 RECENT = 80  # past episodes shown to Gemini
 PAD = 1.5  # seconds of picture after each narration line (user, 4 Dec: 1-2 s of quiet is fine)
@@ -105,7 +105,7 @@ def too_close(title: str, past: list[str]) -> bool:
 
 def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str = "") -> str:
     return "\n".join([
-        "You write one ~30-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
+        "You write one ~40-second YouTube Short for a Hindi devotional channel about Hindu mythology.",
         *([f"Tell THIS story (YouTube Studio suggested it for this channel's viewers): {idea}"] if idea else []),
         *([f"The MAIN character of this episode is {hero}: pick a story centred on {hero}."] if hero else []),
         *(["These stories are already on the channel; never retell any of them, pick a different story: "
@@ -128,11 +128,16 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "Tone: reverent and devotional. Never mock, joke about or belittle any deity, saint, scripture or tradition.",
         "Do NOT use any of these episodes (already posted): " + ("; ".join(recent) if recent else "none yet") + ".",
         # user (11 Dec): the channel gets no views: a hook in the first 3 seconds so people stop scrolling
-        f"Exactly {SCENES} scenes, one continuous story: 1) the HOOK: in the very first second the narrator asks "
-        "the title's question over the story's most striking shot (no 'क्या आप जानते हैं', no slow intro, never the "
-        "answer yet); 2) the dramatic moment that answers it, the danger or clash happening; 3) the answer revealed "
-        "in one clear line, the lesson, then a devotional line asking viewers to comment, e.g. "
-        "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!'.",
+        # user (23 Dec): the Shorts get almost no views: the best possible hook so people stay instead of swiping away
+        f"Exactly {SCENES} scenes, one continuous ~40-second story built so that nobody swipes away: 1) the HOOK, the first 2 "
+        "seconds: the narrator's very first words are the title's question or a bold, specific, shocking claim (at most 8 "
+        "words, no greeting, no 'क्या आप जानते हैं', no slow intro, never the answer), spoken over the story's most "
+        "striking shot; it opens a question the viewer can only close by watching to the end; 2) the danger or clash "
+        "builds, and the scene ENDS on a cliffhanger line that promises a shock ('पर तभी जो हुआ, उसने सबको चौंका दिया' "
+        "- vary the words); 3) the shocking turn: the dramatic moment that changes everything; 4) the answer revealed in "
+        "one clear line from the scripture, then a devotional line asking viewers to comment, e.g. "
+        "'कमेंट में जय बजरंगबली लिखें!', 'कमेंट में हर हर महादेव लिखें!' or 'कमेंट में जय श्री राम लिखें!', and the very "
+        "last words echo the opening question so the Short loops and people replay it.",
         "Exactly one scene (the 2nd) is a character speaking in their own voice: a threat, challenge, "
         "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
         "Every scene shows a big visual change: a transformation, a giant form, a flight, a clash, divine light.",

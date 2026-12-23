@@ -313,7 +313,7 @@ class LikeTheHits(unittest.TestCase):
     """Ask Studio (12 Dec): the October hits were mysteries titled as a question; 'जब ...!' statements flopped."""
 
     def test_statement_titles_are_refused_and_a_character_can_speak(self):
-        self.assertEqual(M.SCENES, 3)  # ~30 s (user, 11 Dec; 12 Dec: "video length is good already")
+        self.assertEqual(M.SCENES, 4)  # ~40 s (user, 23 Dec: "make 40 sec video")
         with self.assertRaises(ValueError):
             M.parse_story(story_answer(title="जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍"))
         self.assertIn("curiosity QUESTION", M._story_prompt([]))

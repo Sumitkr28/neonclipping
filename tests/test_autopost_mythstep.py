@@ -181,7 +181,10 @@ class OneDayAhead(MythStep):
         self.assertEqual(st["myth"]["2026-11-25"]["status"], "making")
         st["myth"]["2026-11-25"]["status"] = "uploaded"
         self.step(when + autopost.timedelta(hours=1), state=st)
-        self.assertEqual(len(self.spawned), 1)  # both ready: nothing more today
+        self.assertEqual(st["myth"]["2026-11-26"]["status"], "making")  # 23 Dec: two days ahead, a buffer for failures
+        st["myth"]["2026-11-26"]["status"] = "uploaded"
+        self.step(when + autopost.timedelta(hours=2), state=st)
+        self.assertEqual(len(self.spawned), 2)  # three days ready: nothing more today
 
     def test_target_skips_a_day_whose_time_is_too_close(self):
         cfg = ON
