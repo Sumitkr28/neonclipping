@@ -69,12 +69,13 @@ def _reason(err: HttpError) -> str:
 
 
 def upload(home: Path, path: Path, title: str, description: str, publish_at: datetime,
-           tags: list[str], svc=None, category: str = "20", language: str = "en", synthetic: bool = False) -> str:
+           tags: list[str], svc=None, category: str = "20", language: str = "en", synthetic: bool = False,
+           audio_language: str = "") -> str:
     """`synthetic`: YouTube's "altered or synthetic content" label, required for realistic AI video."""
     svc = svc or service(home)
     body = {
         "snippet": {"title": title, "description": description, "tags": tags,
-                    "categoryId": category, "defaultLanguage": language, "defaultAudioLanguage": language},
+                    "categoryId": category, "defaultLanguage": language, "defaultAudioLanguage": audio_language or language},
         "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
     }
     if publish_at is not None:  # None: stays private (a sample for the user to check first)

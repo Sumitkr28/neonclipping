@@ -2551,6 +2551,29 @@ MYTH_FOOTER = ("🔱 Hindu Mythology\n🕉️ Sanatan Dharma\n📖 Ramayana & Ma
                "#hindumythology #shortvideo #ytshorts #youtubeshorts #shorts #viral #viralnow #trending")
 
 
+# user (23 Dec): copy the October hits' upload settings (30 tags, English as the default language, Hindi audio); the
+# AI tags of those uploads are left out (user, 10 Dec: never mark the videos as AI)
+MYTH_CHANNEL_TAGS = ["mythology", "what if", "Mahabharat", "Ramayan", "Lord Krishna", "Lord Shiva", "Hanuman", "YouTube Shorts",
+                     "mythology shorts", "Krishna stories", "Shiva stories", "Ramayan stories", "Mahabharat stories",
+                     "viral shorts", "Indian mythology", "youtubeshorts", "shorts", "viralnow", "trendingnow", "watchnow",
+                     "new", "krishna", "jaishreeram", "sanatandharma", "hindu", "foryou", "bhakti", "devotional"]
+
+
+def myth_yt_tags(story_tags: list[str], limit: int = 480) -> list[str]:
+    """The story's own tags first, then the channel's, within YouTube's 500-character tag limit."""
+    out, size = [], 0
+    for t in [*story_tags, *MYTH_CHANNEL_TAGS]:
+        t = t.strip().lstrip("#")
+        if not t or t.lower() in (x.lower() for x in out):
+            continue
+        cost = len(t) + (3 if " " in t else 1)  # a tag with a space is quoted; tags are comma separated
+        if size + cost > limit:
+            continue
+        out.append(t)
+        size += cost
+    return out
+
+
 def myth_description(title: str, story: str, tags: list[str]) -> str:
     """The user's description layout for every mythology Short (29 Nov)."""
     head = "\n".join(x for x in (f"{title} Hindu Mythology", story.strip(), " ".join("#" + t for t in tags)) if x)
@@ -2683,8 +2706,8 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
             pub = None
         tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
         desc = myth_description(out["title"], out.get("description", ""), tags)
-        vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, tags,
-                        category="24", language="hi", synthetic=True)
+        vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, myth_yt_tags(tags),
+                        category="24", language="en", audio_language="hi", synthetic=True)
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
         status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else "",
                   "thumb_text": out.get("thumb_text", ""), "thumb_scene": out.get("thumb_scene", "")}

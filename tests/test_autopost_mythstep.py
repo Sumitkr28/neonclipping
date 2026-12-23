@@ -55,7 +55,7 @@ class MythStep(unittest.TestCase):
         msg = autopost._cmd_myth(self.home, self.home, myth=myth, yt=yt,
                                  now=datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc))  # 11:30 IST
         self.assertEqual(up["home"], self.home / "mythology")
-        self.assertEqual((up["language"], up["synthetic"], up["category"]), ("hi", True, "24"))
+        self.assertEqual((up["language"], up["audio_language"], up["synthetic"], up["category"]), ("en", "hi", True, "24"))  # 23 Dec: like the October hits
         self.assertEqual(autopost._iso(up["pub"]), "2026-11-24T13:30:00Z")  # 19:00 IST
         self.assertEqual(up["tags"], ["shiva", "mahadev"])
         self.assertIn("कथा\n#shiva #mahadev\n", up["desc"])  # story hashtags, then the user's fixed block (29 Nov)
@@ -190,6 +190,16 @@ class OneDayAhead(MythStep):
         cfg = ON
         late = datetime(2026, 11, 24, 13, 10, tzinfo=timezone.utc)  # 18:40 IST, 20 min before 19:00
         self.assertEqual(str(autopost.myth_target({}, cfg, late)), "2026-11-25")
+
+
+class MythTags(unittest.TestCase):
+    def test_story_tags_first_then_the_channels_within_the_limit(self):  # user, 23 Dec: copy the October hits' settings
+        tags = autopost.myth_yt_tags(["gandhari", "krishna", "#mahabharat"])
+        self.assertEqual(tags[:2], ["gandhari", "krishna"])
+        self.assertEqual(len([t for t in tags if t.lower() == "krishna"]), 1)  # no duplicates
+        self.assertGreaterEqual(len(tags), 25)
+        self.assertLessEqual(sum(len(t) + (3 if " " in t else 1) for t in tags), 480)
+        self.assertFalse([t for t in tags if "ai" == t.lower() or "AI " in t])  # never marked as AI (user, 10 Dec)
 
 
 class MythDescription(unittest.TestCase):
