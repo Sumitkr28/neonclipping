@@ -50,13 +50,15 @@ class Prompts(unittest.TestCase):
         (home / "config.json").write_text(json.dumps({"story_style": "glamour"}))
         self.assertEqual(S.story_style(home), "glamour")
         text = S.glamour_prompt(["Old beach"]).lower()
-        for want in ("adult", "360", "from behind", "bikini", "old beach", "never sexual"):
+        for want in ("adult", "360", "from behind", "bikini", "old beach", "never sexual", "20-second", "kiss"):
             self.assertIn(want, text)
         glam = {**STORY, "style": "glamour"}
         self.assertIn("golden-hour", S.clip_prompt(glam, 1))
         self.assertNotIn("Indian film", S.clip_prompt(glam, 1))
         self.assertIn("gym-model beach video", S.thumb_prompt(glam))
-        with mock.patch.object(S.G, "_run", lambda *a, **k: (dict(STORY), "m")) as run:
+        two = {**STORY, "scenes": ["Elena turns and walks.", "Elena walks away and blows a kiss."]}
+        self.assertEqual(len(S.parse_story(two, S.GLAMOUR_COUNT)["scenes"]), 2)  # user: 20 s = 2 clips
+        with mock.patch.object(S.G, "_run", lambda *a, **k: (dict(STORY), "m")):
             self.assertEqual(S.write_story(home, ["m"], [])["style"], "glamour")
 
     def test_times_and_links(self):

@@ -93,10 +93,10 @@ def story_prompt(past: list[str], idea: str = "") -> str:
 
 GLAMOUR_STYLE = ("Vertical 9:16 portrait video, real 4K footage look, photorealistic, golden-hour light, smooth "
                  "camera. No text, no captions, no subtitles, no letters anywhere on screen, no watermark.")
-GLAMOUR_SCENES = ("1) she walks towards the camera along a beach, confident, wind in her hair; 2) the camera slowly "
-                  "circles 360 degrees around her so her whole body is seen from every side while she stands and turns; "
-                  "3) she walks away along the shoreline, seen from behind, showing her back; 4) a gym-style pose "
-                  "(stretch or flex) on the sand at sunset; 5) she turns, looks into the camera and smiles.")
+GLAMOUR_COUNT = 2  # user (25 Dec): "20 sec video only" = two ~10 s clips
+GLAMOUR_SCENES = ("1) the camera slowly circles 360 degrees around her so her whole body is seen from every side, "
+                  "then she starts walking away along the shoreline; 2) she keeps walking away, seen from behind, "
+                  "showing her back, then turns, looks into the camera and blows it a kiss.")
 
 
 def glamour_prompt(past: list[str], idea: str = "") -> str:
@@ -104,21 +104,21 @@ def glamour_prompt(past: list[str], idea: str = "") -> str:
     # "a bikini girl walking through the beach, real video 4K, big good body posture gym girl" (it refuses
     # sexual wording): so the prompts are fashion/fitness, an adult in a bikini, nothing explicit.
     return "\n".join([
-        "You write one 50-second SILENT YouTube Short of a glamorous fitness-model beach video, made with an AI "
+        "You write one 20-second SILENT YouTube Short of a glamorous fitness-model beach video, made with an AI "
         "video generator that refuses sexual wording: write it like a fashion/fitness shoot.",
         "The woman is ONE clearly adult (age 25-30) curvy, chubby, strong gym-trained model in a bikini. Use plain "
         "words like 'curvy', 'strong', 'fit', 'bikini', 'confident': never sexual or explicit words, no nudity.",
         *([f"Theme: {idea}"] if idea else ["Theme: a gym girl on a different beach or place each time: pick a new "
                                            "bikini colour, hair, place (beach, pool, resort, sunset cliff) and mood."]),
         "Never repeat these: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
-        f"Exactly {SCENES} scenes of 10 seconds, the same woman and place in all: " + GLAMOUR_SCENES,
+        f"Exactly {GLAMOUR_COUNT} scenes of 10 seconds (a 20-second video), the same woman and place in both: " + GLAMOUR_SCENES,
         "Fields:",
         "- name: short English name.",
         "- plot: one plain sentence.",
         "- characters: one English paragraph with the fixed look of the woman (age, face, skin tone, hair colour and "
         "style, body build, bikini colour and style, jewellery): it is added to every clip, so she looks the same in "
-        "all 5.",
-        "- scenes: 5 English prompts, one per clip, following the steps above exactly; each names the woman, the "
+        "both.",
+        "- scenes: 2 English prompts, one per clip, following the steps above exactly; each names the woman, the "
         "place, her movement, the camera movement and the light; each says 'real video, 4K'.",
         "- ending: ONE short English line of at most 8 words (a confident caption).",
         "- description: 2 short English lines for the YouTube description. No hashtags.",
@@ -127,10 +127,10 @@ def glamour_prompt(past: list[str], idea: str = "") -> str:
         "Reply with JSON only."])
 
 
-def parse_story(a: dict) -> dict:
+def parse_story(a: dict, count: int = SCENES) -> dict:
     scenes = [s.strip() for s in a.get("scenes") or [] if str(s).strip()]
-    if len(scenes) != SCENES:
-        raise ValueError(f"the story has {len(scenes)} scenes, not {SCENES}")
+    if len(scenes) != count:
+        raise ValueError(f"the story has {len(scenes)} scenes, not {count}")
     out = {k: str(a.get(k) or "").strip() for k in ("name", "plot", "characters", "ending", "description",
                                                      "thumb_scene")}
     if not all(out.values()):
@@ -150,7 +150,8 @@ def story_style(home: Path) -> str:
 def write_story(home: Path, models: list[str], past: list[str], idea: str = "", http=None) -> dict:
     glamour = story_style(home) == "glamour"
     prompt = (glamour_prompt if glamour else story_prompt)(past, idea)
-    story = G._run(home, prompt, models, http, schema=SCHEMA, timeout=120, parse=parse_story)[0]
+    story = G._run(home, prompt, models, http, schema=SCHEMA, timeout=120,
+                   parse=(lambda a: parse_story(a, GLAMOUR_COUNT)) if glamour else parse_story)[0]
     return {**story, "style": "glamour"} if glamour else story
 
 
@@ -254,7 +255,7 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
     else:
         story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
         (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
-    clips = [run / f"scene_{n + 1}.mp4" for n in range(SCENES)]
+    clips = [run / f"scene_{n + 1}.mp4" for n in range(len(story["scenes"]))]
     try:
         for n, c in enumerate(clips):
             if not c.exists():  # the second account first, then the main one (user, 11 Dec: use both)
