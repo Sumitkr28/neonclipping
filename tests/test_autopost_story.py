@@ -44,6 +44,21 @@ class Prompts(unittest.TestCase):
         with self.assertRaises(ValueError):  # user: one short line, not long
             S.parse_story({**STORY, "ending": "She didn't want a royal feast. She wanted her mother's place filled."})
 
+    def test_glamour_style_is_a_fashion_prompt_with_adults_only_and_no_sexual_words(self):  # user, 25 Dec
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
+        self.assertEqual(S.story_style(home), "")  # no config: the emotional stories
+        (home / "config.json").write_text(json.dumps({"story_style": "glamour"}))
+        self.assertEqual(S.story_style(home), "glamour")
+        text = S.glamour_prompt(["Old beach"]).lower()
+        for want in ("adult", "360", "from behind", "bikini", "old beach", "never sexual"):
+            self.assertIn(want, text)
+        glam = {**STORY, "style": "glamour"}
+        self.assertIn("golden-hour", S.clip_prompt(glam, 1))
+        self.assertNotIn("Indian film", S.clip_prompt(glam, 1))
+        self.assertIn("gym-model beach video", S.thumb_prompt(glam))
+        with mock.patch.object(S.G, "_run", lambda *a, **k: (dict(STORY), "m")) as run:
+            self.assertEqual(S.write_story(home, ["m"], [])["style"], "glamour")
+
     def test_times_and_links(self):
         now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)  # 11:30 IST
         self.assertEqual(S.slot(now).strftime("%d %H:%M"), "12 08:00")  # user: 8 AM
