@@ -214,6 +214,35 @@ class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini account
         tried, e = self.clips({9222}, first=0, err="Gemini sent no video within 15 minutes")
         self.assertEqual(tried, [9222])  # not a limit: no switch
 
+    def test_a_declined_prompt_is_rewritten_and_tried_again_then_given_up(self):
+        M, seen = S.M, []
+
+        def clip(prompt, out, page=None):
+            seen.append(prompt)
+            if len(seen) <= declines:
+                raise M.MythError(f"{M.DECLINED}: I can't make videos that seem to show minors", resume=False)
+            return out
+
+        class Page(int):
+            def close(self):
+                pass
+        for declines, ok in ((1, True), (9, False)):
+            seen.clear()
+            with mock.patch.object(M.autopost_studio, "ensure_chrome"), mock.patch.object(M, "Tab", Page), \
+                    mock.patch.object(M, "gemini_clip", clip), mock.patch.object(M, "soften", lambda p, r: p + "+safe"):
+                if ok:
+                    self.assertEqual(M.clip_any("p", Path("x.mp4")), Path("x.mp4"))
+                    self.assertEqual(seen, ["p", "p+safe"])
+                else:
+                    with self.assertRaises(M.MythError):
+                        M.clip_any("p", Path("x.mp4"))
+                    self.assertEqual(seen, ["p", "p+safe", "p+safe+safe"])  # 1 try + SOFTEN_TRIES rewrites
+
+    def test_soften_adds_the_adults_only_rule_when_the_model_is_down(self):
+        M = S.M
+        with mock.patch.object(M.G, "_run", side_effect=M.G.GeminiError("down")):
+            self.assertTrue(M.soften("scene", "minors").endswith(M.SAFE_SUFFIX))
+
     def test_both_at_the_limit_the_story_waits_and_goes_on_told_once(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
         (home / "config.json").write_text(json.dumps({"gemini_models": ["m"]}))

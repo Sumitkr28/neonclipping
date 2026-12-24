@@ -144,8 +144,11 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         "new event, a new arrival, a new reveal). Never show the same action, place or camera shot twice, and never say "
         "the same thing twice: every narration line adds NEW information and never repeats or rephrases an earlier line "
         "(the hook question is asked once, and only answered at the end).",
-        "Exactly one scene (the 2nd) is a character speaking in their own voice: a threat, challenge, "
-        "curse or warning; its speaker is that character. Every other scene is told by the narrator.",
+        "Exactly one scene (the 3rd) is a character speaking in their own voice: a threat, challenge, "
+        "curse or warning; its speaker is that character. Every other scene is told by the narrator (so the 2nd "
+        "scene's cliffhanger line is the narrator's). The character's line is in FIRST person, spoken TO someone, "
+        "and is exactly what THAT speaker would say (never words that belong to another character, never addressing "
+        "themselves by their own name).",
         "Every scene shows a DIFFERENT striking visual (a transformation, a giant form, a flight, a clash, divine light), never the same one twice.",
         "Fields:",
         "- episode: short English name of the episode, e.g. 'Kartikeya imprisons Brahma'.",
@@ -593,7 +596,7 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
                 raise MythError(f"Gemini video limit: {text[:200]}")
             odd = odd + 1 if text and not PROGRESS.search(text) else 0
             if odd >= 6:  # a minute of a reply that is neither progress nor a video: Gemini declined
-                raise MythError(f"Gemini did not make the clip: {text[:200]}", resume=False)
+                raise MythError(f"{DECLINED}: {text[:200]}", resume=False)
         else:
             raise MythError(f"Gemini sent no video within {wait // 60} minutes")
         data = base64.b64decode(page.eval(autopost_studio.FETCH, r["src"]) or "")
@@ -614,7 +617,45 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
             page.close()
 
 
+DECLINED = "Gemini did not make the clip"
+SOFTEN_TRIES = 2  # a declined prompt is rewritten this many times before the story is given up (user, 24 Dec)
+SAFE_SUFFIX = ("\nEvery person shown is a clearly adult (30+). No child or minor appears in any frame. Nothing "
+               "dangerous, violent, scary or injuring happens: keep it a safe, warm, emotional moment.")
+
+
+def soften(prompt: str, reason: str) -> str:
+    """The same scene written so Gemini's video maker accepts it: only adults, nothing dangerous. The text model
+    rewrites it; if that fails, the safe rules are just added to the end."""
+    try:
+        import autopost as A
+        text, _ = G._run(
+            A.HOME, ("An AI video generator declined this video prompt"
+                     f" ({reason[:200]!r}). Rewrite the prompt so it will be accepted: keep the same story beat, place, "
+                     "mood, camera and the same spoken words, but every person must be a clearly adult (30+), no child or "
+                     "minor in any frame (a child becomes a grown-up, or is only a small shadow or hand far from the "
+                     "camera), and nothing dangerous, violent or scary is shown (turn it into a safe, emotional moment). "
+                     'Reply as JSON {"prompt": "<the full new prompt>"}.\n\nPROMPT:\n' + prompt),
+            A.load_config(A.HOME)["gemini_models"],
+            schema={"type": "OBJECT", "properties": {"prompt": {"type": "STRING"}}, "required": ["prompt"]},
+            parse=lambda d: str(d["prompt"]).strip() or 1 / 0)
+        return text + SAFE_SUFFIX
+    except Exception:
+        return prompt + SAFE_SUFFIX
+
+
 def clip_any(prompt: str, out: Path, first: int = 0) -> Path:
+    """_clip_accounts, and when Gemini declines the prompt (e.g. minors in danger), the same scene rewritten safer
+    and tried again, up to SOFTEN_TRIES times (user, 24 Dec: "when the prompt is rejected, try a different prompt")."""
+    for attempt in range(SOFTEN_TRIES + 1):
+        try:
+            return _clip_accounts(prompt, out, first)
+        except MythError as e:
+            if DECLINED not in str(e) or attempt == SOFTEN_TRIES:
+                raise
+            prompt = soften(prompt, str(e))
+
+
+def _clip_accounts(prompt: str, out: Path, first: int = 0) -> Path:
     """gemini_clip on ACCOUNTS[first]; at its video limit, on the other account (user, 11 Dec). Both at the
     limit: the last limit error (the caller waits for the reset; clips already made are kept)."""
     err = None
