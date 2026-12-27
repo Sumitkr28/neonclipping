@@ -56,8 +56,11 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "marigold garlands, a dirt road, green fields. Simple full-body pictures understood at one glance, like the "
         "channel's biggest hits: a bride in a red saree sitting alone in the decorated courtyard; an old father in a "
         "white kurta riding his old bicycle into the wedding procession. No dark rooms and few close-ups.",
-        "Do NOT use this worn-out plot again: a parent secretly sells, pawns or makes something for the wedding and the "
-        "bride finds out and cries. Choose another wedding moment, e.g. a father arriving late on his bicycle, a "
+        "The kind of story wanted: guests laugh at a poor father's old bicycle; at the farewell the bride walks past "
+        "the decorated car and sits on his bicycle, and the same guests cry; ending line: 'She chose the ride that "
+        "raised her.' A wrong is SEEN first, then one brave, loving act by a main character answers it.",
+        "Do NOT use this worn-out plot again: a relative secretly sells, pawns, makes or repairs something for the "
+        "wedding and the bride or groom finds out and cries. Choose another wedding moment, e.g. a father arriving late on his bicycle, a "
         "groom's surprising act of respect, a brother or grandfather, a neighbour or the whole village helping, a "
         "guest everyone looked down on, the vidaai.",
         *([f"Theme: {idea}"] if idea else ["Theme: a village wedding with one surprising, touching act."]),
