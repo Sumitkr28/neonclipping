@@ -32,7 +32,9 @@ class Prompts(unittest.TestCase):
         self.assertNotIn("first 3 seconds", second)
         self.assertIn("No text, no words", S.thumb_prompt(STORY))
         self.assertIn("Theme: village weddings", S.story_prompt(["Old story"], "village weddings"))
-        self.assertIn("Do NOT make it a wedding story", S.story_prompt([]))  # user, 23 Dec: humanity, not only weddings
+        self.assertIn("VILLAGE WEDDING", S.story_prompt([]))  # user, 27 Dec: wedding videos again
+        self.assertNotIn("Do NOT make it a wedding", S.story_prompt([]))
+        self.assertIn("worn-out plot", S.story_prompt([]))  # not the same sacrifice story every day
         self.assertIn("Old story", S.story_prompt(["Old story"]))
         self.assertIn("INSTANTLY clear", S.story_prompt([]))
         self.assertEqual(S.SCENES, 5)  # user (11 Dec): 50 s from now on

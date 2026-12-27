@@ -50,14 +50,17 @@ def story_prompt(past: list[str], idea: str = "") -> str:
         "vidaai she kneels and kisses his hands as he cries; ending line: 'Every stitch was her father's love.' "
         "The best stories have a hidden love or a quiet sacrifice that is shown first and discovered later, so the "
         "twist hits hard.",
-        # user (23 Dec): the story was approved but "next time humanity, emotional videos, not only wedding-related ones"
-        "Do NOT make it a wedding story: weddings have been done too often. Choose a human, emotional moment from "
-        "everyday life instead, e.g. a stranger's kindness, a poor child, a street seller or rickshaw puller, old "
-        "parents, a teacher, a soldier, a nurse, a stray animal or a neighbour who helps. Like this one: on a rainy "
-        "evening a tired tea-seller gives his only umbrella to a small schoolgirl and walks home soaked; next day her "
-        "mother brings him a hot meal; ending line: 'Kindness always finds its way back.'",
-        *([f"Theme: {idea}"] if idea else ["Theme: humanity: an act of kindness, sacrifice or compassion between ordinary "
-                                           "people, with an emotional twist."]),
+        # user (27 Dec): "make wedding type videos again". The channel's hits (24,863 / 22,130 / 10,860 views) are plain
+        # village wedding pictures in natural light; 14 December ones in a row told one plot and views fell away
+        "Make it an Indian VILLAGE WEDDING story, set mostly OUTDOORS in bright daylight or golden dusk: mud houses, "
+        "marigold garlands, a dirt road, green fields. Simple full-body pictures understood at one glance, like the "
+        "channel's biggest hits: a bride in a red saree sitting alone in the decorated courtyard; an old father in a "
+        "white kurta riding his old bicycle into the wedding procession. No dark rooms and few close-ups.",
+        "Do NOT use this worn-out plot again: a parent secretly sells, pawns or makes something for the wedding and the "
+        "bride finds out and cries. Choose another wedding moment, e.g. a father arriving late on his bicycle, a "
+        "groom's surprising act of respect, a brother or grandfather, a neighbour or the whole village helping, a "
+        "guest everyone looked down on, the vidaai.",
+        *([f"Theme: {idea}"] if idea else ["Theme: a village wedding with one surprising, touching act."]),
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
         "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
         "music, only natural sounds.",
