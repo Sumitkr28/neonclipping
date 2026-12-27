@@ -165,7 +165,8 @@ def clip_prompt(story: dict, n: int) -> str:
     hook = ("The first 3 seconds already show the most surprising or touching moment: start mid-action.\n"
             if n == 0 else "")
     style = GLAMOUR_STYLE if story.get("style") == "glamour" else STYLE
-    return (f"No subtitles.\n{hook}{story['scenes'][n]}\nCharacters: {story['characters']}\n{SILENT}\n{style}")
+    return (f"No subtitles.\n{hook}{story['scenes'][n]}\nCharacters (ONLY the ones named in the scene above appear in it): "
+            f"{story['characters']}\n{SILENT}\n{style}")
 
 
 def thumb_prompt(story: dict) -> str:

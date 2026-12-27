@@ -28,6 +28,7 @@ class Prompts(unittest.TestCase):
             self.assertIn("No dialogue, no speech, no voices", p)
             self.assertIn("no music", p)
             self.assertIn("Riya, 24, red saree.", p)
+            self.assertIn("ONLY the ones named in the scene", p)  # 27 Dec: the bride walked into a scene without her
         self.assertIn("first 3 seconds", first)
         self.assertNotIn("first 3 seconds", second)
         self.assertIn("No text, no words", S.thumb_prompt(STORY))
