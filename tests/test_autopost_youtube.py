@@ -127,10 +127,10 @@ class YouTubeTests(unittest.TestCase):
         yt.set_schedule(self.home, "vid", datetime(2026, 11, 23, 13, 0, tzinfo=UTC), svc=s)
         self.assertEqual(s.v.args, ("status", {"id": "vid", "status": {
             "privacyStatus": "private", "publishAt": "2026-11-23T13:00:00Z",
-            "selfDeclaredMadeForKids": False}}))
+            "embeddable": True, "publicStatsViewable": True, "selfDeclaredMadeForKids": False}}))
         yt.set_schedule(self.home, "vid", None, svc=s)
         self.assertEqual(s.v.args[1]["status"],
-                         {"privacyStatus": "private", "selfDeclaredMadeForKids": False})
+                         {"privacyStatus": "private", "embeddable": True, "publicStatsViewable": True, "selfDeclaredMadeForKids": False})
 
     def test_is_locked(self):
         self.assertFalse(yt.is_locked({"privacyStatus": "private", "publishAt": "2026-11-21T17:00:00Z", "uploadStatus": "uploaded"}))

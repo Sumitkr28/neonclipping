@@ -420,7 +420,9 @@ def schedule(story_home: Path, data: Path, link: str, now: datetime, when: str =
     snippet = {"title": sn["title"], "categoryId": sn["categoryId"], "description": _desc(root, rec),
                "tags": sn.get("tags") or [], "defaultLanguage": "hi", "defaultAudioLanguage": "hi"}
     status = {"privacyStatus": "private", "selfDeclaredMadeForKids": bool(st.get("selfDeclaredMadeForKids")),
-              "publishAt": _z(at), "containsSyntheticMedia": True}
+              "publishAt": _z(at), "containsSyntheticMedia": True,
+              # 27 Dec: an update that leaves these out turns embedding and the public like count OFF
+              "embeddable": st.get("embeddable", True), "publicStatsViewable": st.get("publicStatsViewable", True)}
     svc.videos().update(part="snippet,status", body={"id": vid, "snippet": snippet, "status": status}).execute()
     note = _done(story_home, root, sent, rec, vid, at, svc, image_fn)
     return (f"📅 '{rec['name']}' goes public {at.strftime('%a %d %b %H:%M')} IST with its description"

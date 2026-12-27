@@ -106,7 +106,8 @@ def upload(home: Path, path: Path, title: str, description: str, publish_at: dat
 def set_schedule(home: Path, video_id: str, publish_at: datetime | None, svc=None) -> None:
     """Re-slot (or, with None, hold) an uploaded video without re-uploading it."""
     svc = svc or service(home)
-    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
+    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
+              "embeddable": True, "publicStatsViewable": True}  # 27 Dec: left out, an update turns them off
     if publish_at is not None:
         status["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
                                .strftime("%Y-%m-%dT%H:%M:%SZ"))
