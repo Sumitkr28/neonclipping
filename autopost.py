@@ -3716,6 +3716,19 @@ def _dispatch(cmd: str, args: list[str], campaign: str = "") -> int:
     return 0
 
 
+VIDEO_COMMANDS = ("myth", "story", "story-thumb")
+
+
+def _keep_awake(cmd: str, kernel32=None) -> bool:
+    """28 Dec: Windows slept after 10 idle minutes and cut a 20-40 min video job. Windows drops this request by itself
+    when the process ends. Not for "run": that starts every minute, so the laptop would never sleep."""
+    if cmd not in VIDEO_COMMANDS or (kernel32 is None and sys.platform != "win32"):
+        return False
+    import ctypes
+    # ES_CONTINUOUS | ES_SYSTEM_REQUIRED: the screen may still turn off; closing the lid still sleeps
+    return bool((kernel32 or ctypes.windll.kernel32).SetThreadExecutionState(ctypes.c_uint(0x80000001)))
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:  # pythonw has no console streams
@@ -3732,6 +3745,7 @@ def main(argv: list[str]) -> int:
     if not (len(args) in want if isinstance(want, tuple) else want == len(args)):
         print(HELP)
         return 2
+    _keep_awake(cmd)
     try:
         return _dispatch(cmd, args, campaign)
     except DamagedFile as e:
