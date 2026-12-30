@@ -162,11 +162,14 @@ def _story_prompt(recent: list[str], hero: str = "", past_titles=(), idea: str =
         # user (10 Dec): a click-worthy thumbnail like the 11 Dec one: Hanuman vs Lankini and 'एक मुक्का!'
         "- thumb_text: the thumbnail hook: 2-3 Hindi (Devanagari) words that make people curious to watch, not "
         "the title and not giving the ending away, e.g. 'एक मुक्का!' or 'सुरसा का मुंह!'.",
-        # user (22 Dec): the best Short's thumbnail was its own frame, no caption: Surasa's huge open mouth over a glowing Hanuman
-        "- thumb_scene: one English sentence for the thumbnail picture (it carries NO text): the story's most shocking, "
-        "curiosity-making frame, caught mid-action, e.g. 'a giant sea-serpent demoness with her huge mouth wide open "
-        "over the sea facing a glowing, fearless Hanuman'. Both faces large and close, filling the frame, their "
-        "looks and the emotion. Never the story's ending.",
+        # user (31 Dec): "always make thumbnails like this": Surasa, a woman with a giant snake head and a huge open mouth, by a glowing Hanuman
+        "- thumb_scene: one or two English sentences for the thumbnail picture (NO text in it): the STRANGEST sight of the "
+        "story, something that looks impossible, in bright daylight with only two sides in it: a giant, weird or shocked "
+        "one (say its body, size and open mouth) and a calm, fearless one. Model: 'A huge woman in a red saree with the "
+        "head of a giant snake, her enormous mouth wide open, rises from the blue sea beside a calm Hanuman standing on "
+        "the water.' Other good ones: a ten-headed king with all ten mouths screaming, squeezed under a giant monkey's "
+        "arm; a boy whose shadow is a huge elephant-headed god. Not two men staring or fighting. True to the story, never "
+        "its ending.",
         "- characters: one English paragraph describing the fixed look of EVERY character who appears in any scene, true to traditional "
         "iconography (face, skin colour, hair, crown and jewellery, clothes and their colours, weapons, vahana), so "
         "each deity looks the same in every clip. It is added to every clip prompt.",
@@ -305,9 +308,9 @@ class Tab(autopost_studio.Page):
         base = f"http://127.0.0.1:{port}/json"
         try:
             t = json.load(urllib.request.urlopen(urllib.request.Request(f"{base}/new?about:blank", method="PUT"),
-                                                 timeout=10))
+                                                 timeout=60))  # a busy laptop answers late (31 Dec)
         except urllib.error.HTTPError:  # older Chrome: GET
-            t = json.load(urllib.request.urlopen(f"{base}/new?about:blank", timeout=10))
+            t = json.load(urllib.request.urlopen(f"{base}/new?about:blank", timeout=60))
         self.close_url = f"{base}/close/{t['id']}"
         self.ws = websocket.create_connection(t["webSocketDebuggerUrl"], timeout=90, suppress_origin=True)
         self.n = 0

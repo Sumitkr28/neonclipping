@@ -302,6 +302,26 @@ class BothAccounts(unittest.TestCase):  # user (11 Dec): use both Gemini account
         fake = types.SimpleNamespace(make=lambda *a: {"name": "n", "video": "v"}, send_video=lambda *a: None)
         self.assertEqual(autopost._cmd_story("", home, home, story=fake), "Story video sent on Telegram.")
         self.assertNotIn("story_retry", autopost.load_state(home))
+
+    def test_a_busy_laptop_is_tried_again_in_15_minutes_told_once(self):  # user, 31 Dec: five ❌ in a row
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
+        (home / "config.json").write_text(json.dumps({"gemini_models": ["m"]}))
+        (home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {}}))
+
+        def fail(text):
+            def make(*a):
+                raise S.M.MythError(text)
+            return types.SimpleNamespace(make=make)
+        for text in ("the Gemini Chrome is not reachable: timed out",
+                     "Gemini page: Runtime.evaluate: Chrome gave no reply in 120 s"):
+            autopost._cmd_story("", home, home, story=fail(text))
+        state = autopost.load_state(home)
+        self.assertEqual(len(state["bot_events"]), 1)
+        self.assertIn("too busy", state["bot_events"][0]["text"])
+        wait = autopost._parse(state["story_retry"]) - datetime.now(timezone.utc)
+        self.assertLess(wait, timedelta(minutes=16))
+        autopost._cmd_story("", home, home, story=fail("the Studio Chrome is signed out"))  # a real problem: told
+        self.assertIn("❌", autopost.load_state(home)["bot_events"][-1]["text"])
 
 
 class ChannelUpdate(unittest.TestCase):  # user (11 Dec): the bot tells AI Maker's news, not SnipX's

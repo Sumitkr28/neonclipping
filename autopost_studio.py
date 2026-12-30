@@ -48,7 +48,7 @@ def ensure_chrome(port: int = PORT, launch=subprocess.Popen, profile: str = PROF
     launch([CHROME, f"--remote-debugging-port={port}", "--remote-allow-origins=http://127.0.0.1",
             f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
             "--start-minimized", "about:blank"])
-    for _ in range(30):
+    for _ in range(90):  # 31 Dec: 30 s was too short while a film render kept the laptop at 100%
         if _port_open(port):
             return
         time.sleep(1)
@@ -73,7 +73,7 @@ class Page:
         tab = next((t for t in tabs if "studio.youtube.com" in t["url"]), None)
         if not tab:  # never borrow another tab: the mythology maker drives its own Gemini tab in this Chrome
             req = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT")
-            tab = json.load(urllib.request.urlopen(req, timeout=10))
+            tab = json.load(urllib.request.urlopen(req, timeout=60))
         self.ws, self.n = websocket.create_connection(tab["webSocketDebuggerUrl"], timeout=90,
                                                       suppress_origin=True), 0
 

@@ -2465,14 +2465,17 @@ def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
     """The user's Gemini app draws a hook thumbnail: the story's question as big Hindi text (user, 2 Dec). With the
     story's thumb_scene (user, 22 Dec: no text, a shocking frame like the best Short's): the hero face to face with
     the opponent in the video's own 3D-animated look."""
-    if scene:  # user (22 Dec): like the best Short's own frame (Surasa's huge open mouth over a glowing Hanuman): no text
-        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story, "
-                "in the same stylised 3D-animated cinematic look as the story's video: glossy, rich saturated colours, "
-                "bright dramatic lighting, big expressive faces. "
-                f"{scene.strip()} The most shocking, curiosity-making moment, caught mid-action: giant scale, a huge open "
-                "mouth or blazing divine power, the hero glowing and fearless, both characters large and close, filling "
-                "the whole frame. Do not show how the story ends. Reverent and devotional, true to traditional "
-                "iconography, no gore. Absolutely no text, no letters, no captions, no logo, no watermark.")
+    if scene:  # user (31 Dec): "always make mythology thumbnails like this design" = their Surasa Short's frame
+        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story. "
+                f"The picture: {scene.strip()} "
+                "Style: a frame of a modern glossy 3D-animated film (smooth detailed CGI characters, not a painting, not a "
+                "photo). BRIGHT clear daylight: vivid blue sky with soft white clouds, clean simple background, crisp and "
+                "colourful, never dark, stormy, smoky or crowded. ONLY these two sides, large in the frame, seen from the "
+                "knees or feet up: on one side the strange, giant, unbelievable thing (a huge wide-open mouth, a shocked "
+                "face, an impossible size or body), on the other the calm, fearless one with a thin golden glow swirling "
+                "around the body. It must look so strange that people stop scrolling and ask 'what is happening here?'. "
+                "Do not show how the story ends. Respectful to the deities, true to traditional iconography, fully and "
+                "decently clothed, no gore. Absolutely no text, no letters, no captions, no logo, no watermark.")
     question = (title.split("?")[0] + "?") if "?" in title else title.split("!")[0]
     story = re.sub(r"#\S+", "", title.split("?")[-1] if "?" in title else title).strip(" 😱🏹🚩🤯🔥")
     return ("Vertical 9:16 YouTube Shorts thumbnail for a Hindi Hindu-mythology story. Cinematic, photorealistic "
@@ -2487,7 +2490,7 @@ def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, stu
     Gemini app draws a hook thumbnail with the question; else YouTube Studio's Gemini design (best one, picked by
     Gemini). 3 tries, then it keeps YouTube's own frame."""
     from PIL import Image
-    for day, rec in (state.get("myth") or {}).items():
+    for day, rec in sorted((state.get("myth") or {}).items(), reverse=True):  # the newest, not yet public, first
         if rec.get("status") != "uploaded" or rec.get("thumb") or rec.get("thumb_tries", 0) >= 3:
             continue
         rec["thumb_tries"] = rec.get("thumb_tries", 0) + 1
@@ -2640,6 +2643,11 @@ def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
     (spawn or _spawn)(["story"])
 
 
+# the laptop was too busy for Chrome (31 Dec: a film render took the whole processor), not Gemini saying no
+CHROME_BUSY = re.compile(r"not reachable|did not start|gave no reply|did not take the prompt|prompt box|no 'Send message'", re.I)
+CHROME_BUSY_RETRY = timedelta(minutes=15)
+
+
 def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None) -> str:
     """Make a story video and send it to the user's Telegram (they upload it from the phone)."""
     S = story or __import__("autopost_story")
@@ -2648,15 +2656,19 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
     except Exception as e:
         msg = f"❌ Story video failed: {e}"[:300]
         reset = _limit_reset(str(e), datetime.now(UTC))
+        busy = not reset and bool(CHROME_BUSY.search(str(e)))
+        reset = reset or (datetime.now(UTC) + CHROME_BUSY_RETRY if busy else None)
         told = bool(load_state(home).get("story_retry"))
         # both Gemini accounts at their video limit (user, 11 Dec): the clips made are kept, _story_step goes on
         # after the reset and the user is told once; any other failure waits for the next day
         _mutate_state(home, lambda s, c: s.update(story_retry=_iso(reset)) if reset else s.pop("story_retry", None))
         if reset:
-            msg = "" if told else (f"⏳ Both Gemini accounts reached their video limit: the story video continues "
+            msg = "" if told else ("⏳ The laptop is too busy for Chrome right now: I keep trying the story video every "
+                                   "15 minutes and send it here when it is done.") if busy else (
+                                   f"⏳ Both Gemini accounts reached their video limit: the story video continues "
                                    f"after it resets (~{reset.astimezone(IST):%H:%M} IST) and comes here then.")
             if not msg:
-                return "The story video waits for the Gemini limit."
+                return "The story video waits for the laptop." if busy else "The story video waits for the Gemini limit."
     else:
         _mutate_state(home, lambda s, c: s.pop("story_retry", None))
         try:  # user (13 Dec, again): they upload it UNLISTED from the phone; /schedule adds description + thumbnail

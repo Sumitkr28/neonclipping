@@ -228,6 +228,7 @@ class MythHookThumbnail(unittest.TestCase):
         self.assertIn("Hanuman face to face with Lankini.", face_off)  # user (10 Dec): hero vs opponent, 2-3 words
         self.assertNotIn("एक मुक्का!", face_off)  # user (22 Dec): the picture carries no text
         self.assertIn("no text", face_off)
+        self.assertIn("BRIGHT clear daylight", face_off)  # user (31 Dec): like their Surasa Short
         self.assertNotIn("लंकिनी", face_off)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -244,9 +245,9 @@ class MythHookThumbnail(unittest.TestCase):
                                           studio=types.SimpleNamespace(close_chrome=lambda: None),
                                           yt=types.SimpleNamespace(set_thumbnail=lambda home, vid, img: set_.append((vid, img.suffix))),
                                           app=types.SimpleNamespace(gemini_image=draw))
-            self.assertEqual((len(drawn), set_), (2, [("V1", ".jpg"), ("V2", ".jpg")]))
+            self.assertEqual((len(drawn), set_), (2, [("V2", ".jpg"), ("V1", ".jpg")]))
             self.assertTrue(state["myth"]["2026-12-03"]["thumb"])
-            self.assertIn("Hanuman faces Lankini.", drawn[1])  # the story's own hook reaches the Gemini app
+            self.assertIn("Hanuman faces Lankini.", drawn[0])  # the story's own hook reaches the Gemini app
 
 
 class HookThumbnailChromeNotReady(unittest.TestCase):
