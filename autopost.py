@@ -846,7 +846,10 @@ def auto_clean(state: dict, config: dict, data: Path = DATA, home: Path = HOME,
         sid = rec.get("source_id") or ""
         link = job.get("link_job") or ""
         link = link if HEX_ID.fullmatch(link) else ""
+        # 31 Dec: _source_in_use reads every job file, so ask it only while there is still something to free
+        left = [f"{sid}.mp4", jid, f"{jid}-preview", *((link, f"{link}-preview") if link else ())]
         if (_all_finished(state, clips, today, now) and HEX_ID.fullmatch(sid) and sid not in clips
+                and any((data / name).exists() for name in left)
                 and not _source_in_use(state, data, jid, sid, today, link, now)):
             n = remove(sid, ".mp4") + remove(jid) + remove(jid, "-preview")
             if link:  # the /link import's temp folders (its .state.json stays: it is tiny and harmless)
