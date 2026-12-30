@@ -201,7 +201,24 @@ def find_source(state: dict, url: str, video_id: str = "") -> str | None:
     return None
 
 
+_REEDITS: dict[str, tuple] = {}  # data folder -> (what its job files looked like, the answer)
+
+
 def reedits(data: Path = DATA) -> dict[str, str]:
+    """_read_reedits, read again only when a job file changed. 31 Dec: it is asked once per job, several times a run
+    (~20,000 file reads); on a busy hard disk a run took 25 minutes and held the lock all that time."""
+    try:
+        seen = tuple(sorted((e.name, e.stat().st_mtime_ns, e.stat().st_size) for e in os.scandir(data)
+                            if e.name.endswith(".state.json")))
+    except OSError:
+        return _read_reedits(data)
+    old = _REEDITS.get(str(data))
+    if old is None or old[0] != seen:
+        old = _REEDITS[str(data)] = (seen, _read_reedits(data))
+    return dict(old[1])
+
+
+def _read_reedits(data: Path) -> dict[str, str]:
     """clip file -> the file that replaced it. NeonClipping's "Edit clip" saves the new render in a separate
     job (kind "reedit") whose clips name the file they replace in `previous`; the original job keeps listing
     the old file, so without this the old render would be posted (it happened on 2026-11-23)."""
