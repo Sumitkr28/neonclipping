@@ -249,14 +249,14 @@ class ClipTest(Temp):
             M.make_daily_short(self.home, self.dir, ["m"], story_fn=lambda *a: story, video_fn=limited, tts_fn=tts)
         run = M._pending(self.dir / "myth")
         self.assertTrue((run / "story.json").exists())  # resumed next time, no new story
-        self.assertEqual(tts_calls, [])  # Gemini speaks inside the clip: no separate voice any more
+        self.assertEqual(tts_calls, [])  # the voice comes after the clips
 
 
 @unittest.skipUnless(FFMPEG, "ffmpeg missing")
 class AssemblyTest(Temp):
     def test_daily_short_is_assembled_and_cleaned(self):
         story = M.parse_story(story_answer())
-        said = [2.0, 2.5, 3.0]
+        said = [2.0, 2.5, 3.0, 2.0]
         made = []
 
         def video(prompt, out):
@@ -270,9 +270,9 @@ class AssemblyTest(Temp):
         info = M._probe(r["video"])
         self.assertEqual((info["width"], info["height"]), (1080, 1920))  # the clips' own size, nothing added
         self.assertTrue(info["audio"])  # the silent scene 2 is filled with silence, the others keep their sound
-        self.assertAlmostEqual(info["duration"], M.SCENES * 3.0, delta=0.4)  # the clips joined, untrimmed
+        self.assertAlmostEqual(info["duration"], sum(said) + 4 * M.PAD, delta=0.4)  # one narrator, a short pause each
         self.assertEqual(len(made), M.SCENES)
-        self.assertTrue(all("On-screen text" in p and "Hindi narrator" in p and "fast-paced" in p for p in made))
+        self.assertTrue(all("On-screen text" in p and "Nobody speaks" in p for p in made))
         self.assertEqual([p.name for p in r["video"].parent.iterdir()], ["final.mp4"])
         self.assertEqual(r["title"], story["title"])
         self.assertEqual(r["episode"], "Ganesha circles his parents")
@@ -317,22 +317,21 @@ class NoCaptions(unittest.TestCase):
     def test_clip_prompt_asks_for_no_text_on_screen(self):
         p = M.clip_prompt({"characters": "Ganesha"}, {"video": "A temple", "narration": "गणेश जी की कथा"})
         self.assertIn("No captions, subtitles", p)
-        self.assertIn("गणेश जी की कथा", p)  # still spoken by the narrator
+        self.assertNotIn("गणेश जी की कथा", p)  # user, 30 Dec: one narrator is added after, never Gemini's own voice
         self.assertNotIn("bold white captions", p)
 
 
 class LikeTheHits(unittest.TestCase):
     """Ask Studio (12 Dec): the October hits were mysteries titled as a question; 'जब ...!' statements flopped."""
 
-    def test_statement_titles_are_refused_and_a_character_can_speak(self):
+    def test_statement_titles_and_lines_too_long_for_a_clip_are_refused(self):
         self.assertEqual(M.SCENES, 4)  # ~40 s (user, 23 Dec: "make 40 sec video")
         with self.assertRaises(ValueError):
             M.parse_story(story_answer(title="जब गणेश जी ने जीत लिया ब्रह्मांड! 🌍"))
         self.assertIn("curiosity QUESTION", M._story_prompt([]))
-        a = story_answer(); a["scenes"][1]["speaker"] = "Surasa"
-        s = M.parse_story(a)
-        self.assertIn("Surasa speaks this line in their own powerful voice", M.clip_prompt(s, s["scenes"][1]))
-        self.assertIn("narrator", M.clip_prompt(s, s["scenes"][0]))
+        a = story_answer(); a["scenes"][1]["narration"] = "शब्द " * (M.MAX_WORDS + 1)
+        with self.assertRaisesRegex(ValueError, "too long"):
+            M.parse_story(a)
 
     def test_five_story_hashtags_and_the_thumbnail_hook_come_through(self):
         # user (10 Dec): 4-5 hashtags like the hits; a 2-3 word hook and a face-off scene for the thumbnail

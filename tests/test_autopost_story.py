@@ -34,10 +34,10 @@ class Prompts(unittest.TestCase):
         self.assertIn("No text, no words", S.thumb_prompt(STORY))
         self.assertIn("Theme: village weddings", S.story_prompt(["Old story"], "village weddings"))
         self.assertIn("VILLAGE WEDDING", S.story_prompt([]))  # user, 27 Dec: wedding videos again
-        self.assertNotIn("Do NOT make it a wedding", S.story_prompt([]))
+        self.assertIn("RED SAREE", S.story_prompt([]))  # user, 30 Dec
+        self.assertIn("No flashback", S.story_prompt([]))
         self.assertIn("worn-out plot", S.story_prompt([]))  # not the same sacrifice story every day
         self.assertIn("Old story", S.story_prompt(["Old story"]))
-        self.assertIn("INSTANTLY clear", S.story_prompt([]))
         self.assertEqual(S.SCENES, 5)  # user (11 Dec): 50 s from now on
         self.assertIn("50-second", S.story_prompt([]))  # user: the first story was hard to understand
         with self.assertRaises(ValueError):
@@ -46,6 +46,21 @@ class Prompts(unittest.TestCase):
             S.parse_story({**STORY, "scenes": ["one"]})
         with self.assertRaises(ValueError):  # user: one short line, not long
             S.parse_story({**STORY, "ending": "She didn't want a royal feast. She wanted her mother's place filled."})
+
+    def test_a_wedding_story_is_clear_captioned_and_has_a_red_saree(self):  # user, 30 Dec: "scenes mixed up"
+        good = {**STORY, "characters": "Riya, 24, bride in a plain bright red bridal saree.",
+                "captions": ["Everyone laughed at her father.", "She saw it", "She stopped", "She chose him", "They left"]}
+        story = S.parse_wedding(good)
+        self.assertEqual(story["captions"][0], "Everyone laughed at her father")
+        for bad in ({"captions": []}, {"captions": ["one"]}, {"characters": "Riya in a red lehenga."},
+                    {"scenes": STORY["scenes"][:4] + ["A flashback to ten years ago."]}):
+            with self.assertRaises(ValueError):
+                S.parse_wedding({**good, **bad})
+        times = S.caption_times([10, 10, 10, 10, 10], story["captions"])
+        self.assertEqual([round(a) for a, _, _ in times], [0, 10, 20, 30, 40])
+        self.assertLessEqual(times[-1][1], 50 - S.ENDING_SECONDS)  # never over the ending line
+        ass = S.ending_ass("End.", 720, 1280, 45.5, 50, times)
+        self.assertEqual(ass.count("Dialogue:"), 6)
 
     def test_glamour_style_is_a_fashion_prompt_with_adults_only_and_no_sexual_words(self):  # user, 25 Dec
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
@@ -99,6 +114,8 @@ class Flow(unittest.TestCase):
         self.assertTrue(out["video"].exists())
         self.assertAlmostEqual(S.M._probe(out["video"])["duration"], 10, delta=0.3)  # 5 clips, none trimmed
         self.assertTrue(out["thumb"].name == "thumb.jpg" and out["thumb"].exists())
+        root = self.data / "story"
+        self.assertEqual(S._past(root, S._sent(root)), [f"{STORY['name']} ({STORY['plot']})"])
         calls = {}
 
         class Req:

@@ -16,14 +16,15 @@ import encoders
 
 SCENES = 5  # Gemini's clips are ~10 s: 50 s (user, 11 Dec: was 30 s)
 ENDING_SECONDS = 4.5
+CAPTION_SECONDS = 4.5  # each scene's own line
 IST = timezone(timedelta(hours=5, minutes=30))
 SLOT_IST = "08:00"  # user (11 Dec): every story video goes public at 8 AM IST (was 7:15 PM)
 TAGS = "#mhacommunity #montagem #storytelling #storytime #humanity"  # the channel's own hashtags
 
 _S = {"type": "STRING"}
 SCHEMA = {"type": "OBJECT", "required": ["name", "plot", "characters", "scenes", "ending", "description",
-                                        "thumb_scene"],
-          "properties": {"name": _S, "plot": _S, "characters": _S, "ending": _S, "description": _S, "thumb_scene": _S,
+                                        "thumb_scene", "captions"],
+          "properties": {"captions": {"type": "ARRAY", "items": _S}, "name": _S, "plot": _S, "characters": _S, "ending": _S, "description": _S, "thumb_scene": _S,
                          "scenes": {"type": "ARRAY", "items": _S}}}
 STYLE = ("Vertical 9:16 portrait video, photorealistic and cinematic like a real Indian film: natural warm light, "
          "shallow depth of field, real emotions on the faces, smooth gentle camera moves. No text, no captions, no "
@@ -36,64 +37,69 @@ class StoryError(Exception):
     pass
 
 
+# user (30 Dec): "scenes are mixed up and weird, not in proper line". Told in plain time order by hand, 'The Old Bicycle'
+# got 1,261 views; the next two, with secrets, flashbacks and objects to decode, got 50 and 9. So: it is the pattern.
+EXAMPLE = """EXAMPLE (this video got the most views; copy its clarity, never its story):
+plot: Wedding guests laugh at a poor father's old bicycle, but at the farewell his daughter walks past the decorated car and leaves on his bicycle.
+1. The father rides his old bicycle up to the wedding gate. Rich guests point at the bicycle and laugh. His smile fades. [caption: Everyone laughed at her father's old bicycle]
+2. At the same gate he leans the bicycle on the wall, ashamed. Behind him the bride in her red saree sees the guests laughing at her father. [caption: The bride saw everything]
+3. The farewell: a decorated white car waits with its door open. The bride walks towards it, stops, looks at her father, and walks to him instead. [caption: A costly car was waiting for her]
+4. She sits on the back of his old bicycle. Her father cries. The groom smiles and holds the handlebar. [caption: But she chose his bicycle]
+5. They leave together down the village road, the groom pushing the bicycle, the same guests throwing petals and crying. [ending: She chose the ride that raised her.]"""
+
+
 def story_prompt(past: list[str], idea: str = "") -> str:
     return "\n".join([
-        "You write one 50-second SILENT YouTube Short for an Indian AI story channel: realistic, emotional stories "
-        "about love, family, kindness and respect that make people cry or smile.",
-        # user (11 Dec): "this type of ai video" (youtube.com/shorts/prCSUJUCosA)
-        "Like the channel's favourite: at a village wedding at dusk the bride walks past the costly wedding cake, "
-        "makes her late grandmother's laddoos herself, places one before the grandmother's garlanded photo and the "
-        "groom joins her; ending line: 'Her grandmother's love came too.'",
-        # user (11 Dec) liked this one: "more good story" like it
-        "And one viewers loved: a poor village tailor father secretly sews his daughter's red bridal lehenga at night "
-        "by a lantern, his fingers pricked and bandaged; at the wedding she sees the bandages and understands; at the "
-        "vidaai she kneels and kisses his hands as he cries; ending line: 'Every stitch was her father's love.' "
-        "The best stories have a hidden love or a quiet sacrifice that is shown first and discovered later, so the "
-        "twist hits hard.",
-        # user (27 Dec): "make wedding type videos again". The channel's hits (24,863 / 22,130 / 10,860 views) are plain
-        # village wedding pictures in natural light; 14 December ones in a row told one plot and views fell away
-        "Make it an Indian VILLAGE WEDDING story, set mostly OUTDOORS in bright daylight or golden dusk: mud houses, "
-        "marigold garlands, a dirt road, green fields. Simple full-body pictures understood at one glance, like the "
-        "channel's biggest hits: a bride in a red saree sitting alone in the decorated courtyard; an old father in a "
-        "white kurta riding his old bicycle into the wedding procession. No dark rooms and few close-ups.",
-        "The kind of story wanted: guests laugh at a poor father's old bicycle; at the farewell the bride walks past "
-        "the decorated car and sits on his bicycle, and the same guests cry; ending line: 'She chose the ride that "
-        "raised her.' A wrong is SEEN first, then one brave, loving act by a main character answers it.",
-        "Do NOT use this worn-out plot again: a relative secretly sells, pawns, makes or repairs something for the "
-        "wedding and the bride or groom finds out and cries. Choose another wedding moment, e.g. a father arriving late on his bicycle, a "
-        "groom's surprising act of respect, a brother or grandfather, a neighbour or the whole village helping, a "
-        "guest everyone looked down on, the vidaai.",
-        *([f"Theme: {idea}"] if idea else ["Theme: a village wedding with one surprising, touching act."]),
+        "You write one 50-second YouTube Short WITHOUT any speech for an Indian AI story channel. Viewers are ordinary "
+        "families on a phone: a 7-year-old must be able to follow it.",
+        "Setting: an Indian VILLAGE WEDDING, outdoors in bright daylight or golden dusk: mud houses, marigold garlands, "
+        "a dirt road, green fields. The BRIDE IN A RED SAREE is the heroine: she is in scenes 2, 3, 4 and 5, and she "
+        "makes the brave, loving choice.",
+        *([f"Theme: {idea}"] if idea else []),
+        EXAMPLE,
+        "THE STORY, in the order it happens, one after the other like real life:",
+        f"Exactly {SCENES} scenes of 10 seconds: 1) HOOK: someone good is wronged, laughed at or refused in front of "
+        "everyone; it is already happening in the very first second, and the reason is visible (what they wear, bring "
+        "or ride); 2) the bride sees it and is hurt; 3) she must choose: she stops the wedding or walks away from the "
+        "easy, rich choice; 4) her surprising act of love for that person, who breaks down in tears; 5) the happy "
+        "result: everyone who laughed is now ashamed, crying or clapping.",
+        "RULES THAT KEEP IT CLEAR:",
+        "- Each scene starts exactly where the one before ended: the same people, the same clothes, the same wedding, a "
+        "few minutes later. It must read as 'this happened, SO then this happened'.",
+        "- No flashback, no memory, no dream, no jump back in time, no showing the end first.",
+        "- No secret and nothing to find out: no letter, photo, tag, invitation card, old cloth or hidden reason the "
+        "viewer has to work out. No blood, wounds or illness.",
+        "- At most 3 main characters (the bride, the person who is wronged, the groom) plus the guests. ONE important "
+        "object, big and easy to see, the same in every scene.",
+        "- ONE action per scene that can be seen from far away with no sound: ride, push away, walk past, sit, kneel, "
+        "feed, carry, dance, hug. Full-body wide shots; no close-ups of objects.",
+        "- Everything must be physically simple and possible: no crowds touching one object, no odd rituals.",
+        "The love is between family or village people everyone knows: father, mother, grandfather, brother, a poor "
+        "neighbour, an old teacher, the family's cow. Pick a NEW wrong and a NEW surprising act each time, "
+        "not the same story with another object.",
+        "Do NOT use this worn-out plot: a relative secretly sells, pawns, makes or repairs something for the wedding.",
         "Never repeat these stories: " + ("; ".join(past[-60:]) if past else "none yet") + ".",
-        "No dialogue at all: the story is told only with pictures, faces and actions. The video has no voice and no "
-        "music, only natural sounds.",
-        # user (11 Dec): the first one ('The Empty Chair') was "so weird i cant understand"
-        "It must be INSTANTLY clear with no words: someone who only watches the pictures understands who the people "
-        "are, what happened and why. ONE simple idea, a familiar emotional situation (a late parent, a poor child, a "
-        "stray dog, old parents, a sacrifice, a promise kept), and the reason SHOWN on screen with a clear object in "
-        "close-up (a garlanded photo of the late mother, her old shawl, a hospital band, an old letter). Never leave "
-        "the meaning to the ending line: it only adds the feeling. Each scene is one clear action that follows from "
-        "the one before.",
-        f"Exactly {SCENES} scenes of 10 seconds, one continuous story with the same characters, each scene one "
-        "clear step: 1) the hook: the first 3 seconds already show something surprising or touching that makes "
-        "people stop scrolling, no slow intro; 2) who they are and what they lack or long for, shown plainly; 3) the "
-        "quiet sacrifice or struggle, its reason shown by an object in close-up; 4) the turn: someone discovers it, "
-        "the emotional twist; 5) the payoff: the moment that makes people cry or smile.",
         "Fields:",
         "- name: short English name of the story.",
-        "- plot: the whole story in one plain sentence a child understands; the scenes show exactly this.",
-        "- characters: one English paragraph with the fixed look of EVERY character (age, face, skin tone, hair, "
-        "clothes and their colours, jewellery), so each looks the same in every clip. It is added to every clip.",
-        "- scenes: 5 English prompts, one per 10-second vertical clip: the setting, the action, the faces' emotions, "
-        "the camera movement, the lighting and the natural sounds heard (bangles, footsteps, rain, a temple bell, a "
-        "pressure cooker). Name the characters.",
+        "- plot: the whole story in one plain sentence with 'but' in it; the scenes show exactly this.",
+        "- characters: one English paragraph with the fixed look of EVERY character and of the important object (age, "
+        "face, skin tone, hair, clothes and their colours), so each looks the same in every clip. The bride wears a "
+        "plain bright red bridal saree with a gold border. All people are adults.",
+        f"- scenes: {SCENES} English prompts of 40-70 words, in simple sentences: where, who is there, the ONE action from "
+        "start to end, the faces' feelings, one slow camera move, the light, the natural sounds. Name the characters. "
+        "Say who is NOT there if it could be confused.",
+        f"- captions: {SCENES} very simple English lines of at most 7 words, one per scene, shown on screen: read alone "
+        "in order they tell the whole story. The first is the HOOK and names the wrong, e.g. 'Everyone laughed at her "
+        "father's old bicycle'. No full stops.",
         # user (11 Dec): "make one short line not long"
-        "- ending: ONE short, simple English line of at most 8 words, shown as a caption at the very end: the "
-        "story's heart, e.g. 'Love filled her mother's empty place.'",
+        "- ending: ONE short, simple English line of at most 8 words, shown at the very end: the story's heart.",
         "- description: 2 short English lines for the YouTube description that make people feel the story and ask "
         "them to comment. No hashtags.",
-        "- thumb_scene: one English sentence for a thumbnail picture WITHOUT any words: the story's most emotional "
-        "or curious moment, faces large and close to the camera.",
+        "- thumb_scene: one English sentence for a thumbnail picture WITHOUT any words: scene 4's act, caught at its most "
+        "emotional second: the bride in her red saree and the wronged person, both faces large and crying or smiling, the "
+        "important object clearly visible.",
+        "Before you answer, retell the story from the scene pictures alone, as a stranger would. If any step needs "
+        "explaining, choose a simpler story.",
         "Reply with JSON only."])
 
 
@@ -143,7 +149,22 @@ def parse_story(a: dict, count: int = SCENES) -> dict:
         raise ValueError("the story is missing a field")
     if len(out["ending"].split()) > 10:
         raise ValueError("the ending line is too long: one short line (user)")
-    return {**out, "scenes": scenes}
+    captions = [str(c).strip().rstrip(".") for c in a.get("captions") or [] if str(c).strip()]
+    if captions and (len(captions) != count or max(len(c.split()) for c in captions) > 10):
+        raise ValueError("one short caption per scene is needed")
+    return {**out, "scenes": scenes, "captions": captions}
+
+
+def parse_wedding(a: dict) -> dict:
+    """User (30 Dec): a clear story with the bride in a red saree, in the picture and the thumbnail."""
+    story = parse_story(a)
+    if not story["captions"]:
+        raise ValueError("the story has no captions")
+    if not re.search(r"\bred\b[^.;]{0,60}\bsaree\b", story["characters"], re.I):
+        raise ValueError("the bride is not in a red saree")
+    if re.search(r"flash ?back|years (ago|earlier)|memory of|younger self", " ".join(story["scenes"]), re.I):
+        raise ValueError("the story jumps back in time")
+    return story
 
 
 def story_style(home: Path) -> str:
@@ -157,7 +178,7 @@ def write_story(home: Path, models: list[str], past: list[str], idea: str = "", 
     glamour = story_style(home) == "glamour"
     prompt = (glamour_prompt if glamour else story_prompt)(past, idea)
     story = G._run(home, prompt, models, http, schema=SCHEMA, timeout=120,
-                   parse=(lambda a: parse_story(a, GLAMOUR_COUNT)) if glamour else parse_story)[0]
+                   parse=(lambda a: parse_story(a, GLAMOUR_COUNT)) if glamour else parse_wedding)[0]
     return {**story, "style": "glamour"} if glamour else story
 
 
@@ -198,8 +219,9 @@ def draw(prompt: str, out: Path) -> Path:
         M.close_browsers()
 
 
-def ending_ass(text: str, w: int, h: int, start: float, end: float) -> str:
-    """The story's last line as a caption over its final seconds, like the channel's hits."""
+def ending_ass(text: str, w: int, h: int, start: float, end: float, lines=()) -> str:
+    """The story's last line as a caption over its final seconds, like the channel's hits; `lines`: (start, end, text)
+    of each scene's own caption (user, 30 Dec: the story must be easy to follow)."""
     size = round(h * 0.034)
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 0", "",
@@ -209,13 +231,25 @@ def ending_ass(text: str, w: int, h: int, start: float, end: float) -> str:
         f"Style: End,Georgia,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,1,0,0,100,100,0,0,1,"
         f"{max(2, size // 12)},2,2,{w // 10},{w // 10},{round(h * 0.16)},1",
         "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+        *(f"Dialogue: 0,{M._stamp(a)},{M._stamp(b)},End,,0,0,0,,{{\\fad(150,250)}}{M._ass_text(t)}" for a, b, t in lines),
         f"Dialogue: 0,{M._stamp(start)},{M._stamp(end)},End,,0,0,0,,{{\\fad(400,0)}}{M._ass_text(text)}", ""])
 
 
-def _caption(run: Path, video: Path, text: str) -> Path:
+def caption_times(lengths: list[float], captions: list[str]) -> list[tuple[float, float, str]]:
+    """Each scene's caption over its first CAPTION_SECONDS; the last scene's makes room for the ending line."""
+    out, at = [], 0.0
+    for n, (length, text) in enumerate(zip(lengths, captions)):
+        room = length - (ENDING_SECONDS if n == len(lengths) - 1 else 0) - 0.3
+        if room >= 1.5:
+            out.append((at, at + min(CAPTION_SECONDS, room), text))
+        at += length
+    return out
+
+
+def _caption(run: Path, video: Path, text: str, lines=()) -> Path:
     info = M._probe(video)
     d = info["duration"]
-    (run / "ending.ass").write_text(ending_ass(text, info["width"], info["height"], max(0, d - ENDING_SECONDS), d),
+    (run / "ending.ass").write_text(ending_ass(text, info["width"], info["height"], max(0, d - ENDING_SECONDS), d, lines),
                                     encoding="utf-8")
     r = None
     for enc in encoders.h264(cq=18, x264_preset="medium"):
@@ -246,6 +280,17 @@ def _save_sent(root: Path, sent: list[dict]) -> None:
     (root / "sent.json").write_text(json.dumps(sent, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def _past(root: Path, sent: list[dict]) -> list[str]:
+    """Every past story's name, the newest ones with their plot (30 Dec: else the writer varies only the object)."""
+    out = [s["name"] for s in sent]
+    for n, s in list(enumerate(sent))[-8:]:
+        try:
+            out[n] += f" ({json.loads((root / s['run'] / 'story.json').read_text(encoding='utf-8'))['plot']})"
+        except (OSError, ValueError, KeyError):
+            continue
+    return out
+
+
 def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=None, video_fn=None,
          image_fn=None) -> dict:
     """One finished story video in data/story/<run>/story.mp4 (+ thumb.jpg). An unfinished run (Gemini limit,
@@ -260,7 +305,7 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
     if (run / "story.json").exists():
         story = json.loads((run / "story.json").read_text(encoding="utf-8"))
     else:
-        story = (story_fn or write_story)(home, models, [s["name"] for s in sent], idea)
+        story = (story_fn or write_story)(home, models, _past(root, sent), idea)
         (run / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1), encoding="utf-8")
     clips = [run / f"scene_{n + 1}.mp4" for n in range(len(story["scenes"]))]
     try:
@@ -271,7 +316,8 @@ def make(home: Path, data: Path, models: list[str], idea: str = "", *, story_fn=
         if video_fn is None:
             M.close_browsers()  # user: no browser left open after the task
     joined = M.join(run, clips, trim=False)  # no speech to cut after: every clip keeps its full length
-    video = _caption(run, joined, story["ending"])
+    video = _caption(run, joined, story["ending"],
+                     caption_times([M._probe(c)["duration"] for c in clips], story.get("captions") or []))
     thumb = None
     try:  # the thumbnail can be drawn again at /schedule: never lose the video over it
         thumb = _jpg((image_fn or draw)(thumb_prompt(story), run / "thumb.png"))
