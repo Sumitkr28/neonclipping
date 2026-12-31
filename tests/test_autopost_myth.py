@@ -180,6 +180,25 @@ class SendTest(unittest.TestCase):
         M._send(page2, lambda s: None)
         self.assertNotIn("Input.dispatchKeyEvent", page2.log)
         self.assertEqual([x for x in page2.log if isinstance(x, tuple)], [("send", "Aspect ratio, Landscape (16:9)")])
+
+    def test_a_click_that_works_late_is_not_a_failure(self):  # 31 Dec: a film render kept the laptop at 100%
+        class Slow(FakePage):
+            looks = 0
+
+            def eval(self, js, arg=None):
+                if js == M.BOX_TEXT:
+                    Slow.looks += 1
+                    return "x" * 40 if Slow.looks <= M.SEND_WAIT else ""
+                if js == M.SEND_RECT:
+                    return None if Slow.looks else {"x": 1, "y": 1}  # sent: the button turned into "Stop"
+                return True
+
+            def send(self, method, **params):
+                self.log.append(method)
+                return {}
+        page = Slow()
+        M._send(page, lambda s: None)
+        self.assertEqual(page.log.count("Input.dispatchMouseEvent"), 3)  # one click only: never sent twice
 
 
 def synth(path: Path, size: str, seconds: float, audio=True):
