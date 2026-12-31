@@ -2646,7 +2646,7 @@ def _story_step(state: dict, config: dict, now: datetime, spawn=None) -> None:
 
 
 # the laptop was too busy for Chrome (31 Dec: a film render took the whole processor), not Gemini saying no
-CHROME_BUSY = re.compile(r"not reachable|did not start|gave no reply|did not take the prompt|prompt box|no 'Send message'", re.I)
+CHROME_BUSY = re.compile(r"not reachable|did not start|gave no reply|did not take the prompt|prompt box|did not load|no 'Send message'", re.I)
 CHROME_BUSY_RETRY = timedelta(minutes=15)
 
 

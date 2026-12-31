@@ -382,7 +382,7 @@ def _ready(page, sleep) -> dict:
     """The /videos page, signed in, intro dialogs closed, with the Videos tool, Portrait and Video format set."""
     page.send("Page.navigate", url=VIDEOS_URL)
     sleep(3)
-    for _ in range(40):
+    for _ in range(120):  # up to 3 min: at 60 s the page was still half drawn on a busy laptop (31 Dec)
         s = page.eval(STATE) or {}
         if "accounts.google.com" in s.get("href", "") or s.get("signIn"):
             raise MythError("the Studio Chrome is signed out of Gemini: open it and sign in again")
