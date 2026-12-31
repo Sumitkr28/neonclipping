@@ -2466,10 +2466,11 @@ def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
     story's thumb_scene (user, 22 Dec: no text, a shocking frame like the best Short's): the hero face to face with
     the opponent in the video's own 3D-animated look."""
     if scene:  # user (31 Dec): "always make mythology thumbnails like this design" = their Surasa Short's frame
-        return ("Create an image, vertical 9:16 portrait: a YouTube Shorts thumbnail for a Hindi Hindu-mythology story. "
+        return ("Create an image, vertical 9:16 portrait: a photorealistic 3D CGI render, a still frame from a big-budget "
+                "3D-animated Hindu-mythology film (Unreal Engine quality): real skin, scales, fur and cloth textures, real "
+                "sunlight and soft shadows, depth of field. NOT an illustration, NOT a drawing or comic, no outlines. "
                 f"The picture: {scene.strip()} "
-                "Style: a frame of a modern glossy 3D-animated film (smooth detailed CGI characters, not a painting, not a "
-                "photo). BRIGHT clear daylight: vivid blue sky with soft white clouds, clean simple background, crisp and "
+                "BRIGHT clear daylight: vivid blue sky with soft white clouds, clean simple background, crisp and "
                 "colourful, never dark, stormy, smoky or crowded. ONLY these two sides, large in the frame, seen from the "
                 "knees or feet up: on one side the strange, giant, unbelievable thing (a huge wide-open mouth, a shocked "
                 "face, an impossible size or body), on the other the calm, fearless one with a thin golden glow swirling "
