@@ -3599,8 +3599,9 @@ def _whoami_ok(run_cmd, home: Path, root: Path) -> bool:
 
 TASK_NAME = "NeonClipping Autopost"
 TASK_SETTINGS_PS = (
+    # Priority 5 = normal. Windows gives tasks 7 (below normal), Chrome inherits it, and a film render starved both (31 Dec)
     "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
-    f"-StartWhenAvailable -MultipleInstances IgnoreNew; Set-ScheduledTask -TaskName '{TASK_NAME}' -Settings $s")
+    f"-StartWhenAvailable -MultipleInstances IgnoreNew -Priority 5; Set-ScheduledTask -TaskName '{TASK_NAME}' -Settings $s")
 
 
 def install_task_commands(root: Path = ROOT) -> list[list[str]]:

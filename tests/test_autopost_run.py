@@ -548,6 +548,7 @@ class TestReviewAndAdd(Run):
                      "-MultipleInstances IgnoreNew"):
             self.assertIn(flag, ps[-1])
         self.assertIn("Set-ScheduledTask -TaskName 'NeonClipping Autopost'", ps[-1])
+        self.assertIn("-Priority 5", ps[-1])  # 31 Dec: 7 is below normal: any render starved the run and its Chrome
 
     def test_source_info_disables_playlists(self):
         import sys
