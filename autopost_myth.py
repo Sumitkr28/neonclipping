@@ -560,6 +560,16 @@ def ask_gemini_app(question: str, page=None, sleep=time.sleep, wait: int = 180) 
             page.close()
 
 
+def _patient_eval(page, js: str, arg=None, tries: int = 3):
+    """page.eval, asked again when Chrome is only slow: 31 Dec, one late answer threw away a clip Gemini had made."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return page.eval(js, arg)
+        except autopost_studio.StudioError as e:
+            if not left or "gave no reply" not in str(e):
+                raise
+
+
 def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int = WAIT_VIDEO) -> Path:
     """Have the user's Gemini app make one portrait clip for `prompt` and save the MP4 at `out`."""
     own = page is None
@@ -587,7 +597,7 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
         r, odd, started = {}, 0, time.monotonic()
         while time.monotonic() - started < wait:
             sleep(POLL)
-            r = page.eval(RESULT) or {}
+            r = _patient_eval(page, RESULT) or {}
             if "accounts.google.com" in r.get("href", ""):
                 raise MythError("the Studio Chrome is signed out of Gemini: open it and sign in again")
             if r.get("src"):
@@ -601,7 +611,7 @@ def gemini_clip(prompt: str, out: Path, page=None, sleep=time.sleep, wait: int =
                 raise MythError(f"{DECLINED}: {text[:200]}", resume=False)
         else:
             raise MythError(f"Gemini sent no video within {wait // 60} minutes")
-        data = base64.b64decode(page.eval(autopost_studio.FETCH, r["src"]) or "")
+        data = base64.b64decode(_patient_eval(page, autopost_studio.FETCH, r["src"]) or "")
         if len(data) < 50_000:
             raise MythError(f"the downloaded clip is too small ({len(data)} bytes)")
         part = out.with_suffix(".part.mp4")

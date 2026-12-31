@@ -253,6 +253,27 @@ class ClipTest(Temp):
             self.run_clip(FakePage(text="Your video is ready!", clip=landscape.read_bytes()))
         self.assertIn("landscape", str(e.exception))
 
+    @unittest.skipUnless(FFMPEG, "ffmpeg missing")
+    def test_a_finished_clip_survives_slow_chrome_answers(self):  # 31 Dec: the clip was ready, one late answer lost it
+        portrait = self.dir / "p.mp4"
+        synth(portrait, "720x1280", 1)
+        page = FakePage(text="Your video is ready!", clip=portrait.read_bytes())
+        real, late = page.eval, {M.RESULT: 1, M.autopost_studio.FETCH: 2}
+        armed = []
+
+        def slow(js, arg=None):
+            if js == M.autopost_studio.FETCH or (js == M.RESULT and armed):
+                if late[js]:
+                    late[js] -= 1
+                    raise M.autopost_studio.StudioError("Runtime.evaluate: Chrome gave no reply in 120 s")
+            if js == M.RESULT:
+                armed.append(1)  # the first look is the one before sending
+            return real(js, arg)
+
+        page.eval = slow
+        self.assertTrue(self.run_clip(page).exists())
+        self.assertEqual(late, {M.RESULT: 0, M.autopost_studio.FETCH: 0})
+
     def test_video_limit_stops_the_daily_run_before_assembly(self):
         story = M.parse_story(story_answer())
         tts_calls = []
