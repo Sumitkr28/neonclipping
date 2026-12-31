@@ -389,10 +389,11 @@ def candidates(state: dict, config: dict, data: Path = DATA,
     posted = _posted_clips(state)
     skipped: dict[str, str] = {}
     eligible: list[Clip] = []
+    newer = reedits(data)  # once, not per job
     for job_id, job in state["jobs"].items():
         if not job.get("approved"):
             continue
-        for c in job_clips(job_id, data, source_key(job)):
+        for c in job_clips(job_id, data, source_key(job), newer):
             # an edited clip inherits its older render's record: posted, skipped (reserve, /skip) or titled
             if any(x in state["posts"] or x in state["skipped"] for x in (c.id, *c.was)):
                 continue
@@ -2659,6 +2660,7 @@ def _cmd_story(idea: str = "", home: Path = HOME, data: Path = DATA, story=None)
         reset = _limit_reset(str(e), datetime.now(UTC))
         busy = not reset and bool(CHROME_BUSY.search(str(e)))
         reset = reset or (datetime.now(UTC) + CHROME_BUSY_RETRY if busy else None)
+        _append_log(home, [f"Story video try failed: {e!r}"], datetime.now(UTC))  # the message does not say which step
         told = bool(load_state(home).get("story_retry"))
         # both Gemini accounts at their video limit (user, 11 Dec): the clips made are kept, _story_step goes on
         # after the reset and the user is told once; any other failure waits for the next day
