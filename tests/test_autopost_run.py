@@ -101,6 +101,23 @@ class Run(Base):
 
 
 class TestRun(Run):
+    def test_an_unlisted_mythology_short_is_scheduled_by_the_run(self):  # user (2 Jan)
+        class YT(FakeYouTube):
+            sent = []
+
+            def read_status(self, home, video_id, svc=None):
+                return {"privacyStatus": "unlisted"}
+
+            def set_schedule(self, home, video_id, publish_at, svc=None, synthetic=False):
+                self.sent.append((home.name, video_id, synthetic))
+
+        self.state["myth"] = {"2026-01-01": {"status": "uploaded", "video_id": "V1", "title": "t", "thumb": True,
+                                             "unlisted_at": "2026-01-01T00:00:00Z", "publish_at": "2026-01-03T01:00:00Z"}}
+        log, st = self.go(yt=YT())
+        self.assertEqual(YT.sent, [("mythology", "V1", True)])
+        self.assertTrue(st["myth"]["2026-01-01"]["scheduled"])
+        self.assertNotIn("Mythology step failed", "\n".join(log))
+
     def test_run_uploads_six_and_queues_top3_for_instagram(self):
         self.six_clips()
         _, st = self.go()

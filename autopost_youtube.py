@@ -70,13 +70,13 @@ def _reason(err: HttpError) -> str:
 
 def upload(home: Path, path: Path, title: str, description: str, publish_at: datetime,
            tags: list[str], svc=None, category: str = "20", language: str = "en", synthetic: bool = False,
-           audio_language: str = "") -> str:
+           audio_language: str = "", privacy: str = "private") -> str:
     """`synthetic`: YouTube's "altered or synthetic content" label, required for realistic AI video."""
     svc = svc or service(home)
     body = {
         "snippet": {"title": title, "description": description, "tags": tags,
                     "categoryId": category, "defaultLanguage": language, "defaultAudioLanguage": audio_language or language},
-        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
     }
     if publish_at is not None:  # None: stays private (a sample for the user to check first)
         body["status"]["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
@@ -103,11 +103,13 @@ def upload(home: Path, path: Path, title: str, description: str, publish_at: dat
     return response["id"]
 
 
-def set_schedule(home: Path, video_id: str, publish_at: datetime | None, svc=None) -> None:
+def set_schedule(home: Path, video_id: str, publish_at: datetime | None, svc=None, synthetic: bool = False) -> None:
     """Re-slot (or, with None, hold) an uploaded video without re-uploading it."""
     svc = svc or service(home)
     status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
               "embeddable": True, "publicStatsViewable": True}  # 27 Dec: left out, an update turns them off
+    if synthetic:
+        status["containsSyntheticMedia"] = True
     if publish_at is not None:
         status["publishAt"] = (publish_at.astimezone(timezone.utc).replace(microsecond=0)
                                .strftime("%Y-%m-%dT%H:%M:%SZ"))

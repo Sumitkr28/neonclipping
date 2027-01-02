@@ -296,3 +296,78 @@ class EveryOtherDay(unittest.TestCase):
         days = [d for d in range(3, 11) if autopost.myth_day(m, date(2026, 12, d))]
         self.assertEqual(days, [3, 4, 5, 7, 9])
         self.assertTrue(autopost.myth_day({}, date(2026, 12, 6)))  # not set: daily
+
+
+class UnlistedFirst(unittest.TestCase):
+    """User (2 Jan): no uploads for 7 days; then unlisted for 24 h and a few more, scheduled for 6:30 AM, two free days
+    between videos."""
+    M = {"enabled": True, "time_ist": "06:30", "prepare_from_ist": "00:00", "every_days": 3, "every_from": "2027-01-12",
+         "not_before": "2027-01-12", "unlisted_hours": 27}
+    UP = datetime(2027, 1, 9, 19, 40, tzinfo=timezone.utc)  # 10 Jan 01:10 IST
+
+    def test_seven_quiet_days_then_a_video_every_third_day(self):
+        from datetime import date
+        ist = lambda d, h=0: datetime(2027, 1, d, h, 5, tzinfo=autopost.IST)
+        cfg = {"mythology": self.M}
+        self.assertEqual([autopost.myth_target({}, cfg, ist(d, 12)) for d in range(2, 10)], [None] * 8)
+        self.assertEqual(autopost.myth_target({}, cfg, ist(10)), date(2027, 1, 12))  # day 8: made two days ahead
+        self.assertEqual([d for d in range(1, 25) if autopost.myth_day(self.M, date(2027, 1, d))], [12, 15, 18, 21, 24])
+
+    def make(self, now):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); home = Path(tmp.name)
+        (home / "config.json").write_text(json.dumps({"mythology": self.M, "gemini_models": ["m"]}))
+        (home / "state.json").write_text(json.dumps({"jobs": {}, "posts": {}, "skipped": {}}))
+        video, up = home / "final.mp4", {}
+        video.write_bytes(b"x")
+        myth = types.SimpleNamespace(make_daily_short=lambda *a, **k: {"video": video, "title": "क्यों?", "tags": ["#shriram"]})
+        yt = types.SimpleNamespace(upload=lambda home, path, title, desc, pub, tags, **kw: up.update(pub=pub, **kw) or "V1")
+        msg = autopost._cmd_myth(home, home, myth=myth, yt=yt, now=now)
+        return up, msg, json.loads((home / "state.json").read_text(encoding="utf-8"))["myth"]["2027-01-12"]
+
+    def test_uploaded_unlisted_with_its_planned_day(self):
+        up, msg, rec = self.make(self.UP)
+        self.assertEqual((up["privacy"], up["pub"], up["synthetic"]), ("unlisted", None, True))
+        self.assertEqual(rec["publish_at"], "2027-01-12T01:00:00Z")  # 12 Jan 06:30 IST
+        self.assertTrue(rec["unlisted_at"])
+        self.assertIn("UNLISTED", msg)
+
+    def test_made_late_it_goes_out_a_day_later(self):
+        late = datetime(2027, 1, 11, 6, 0, tzinfo=timezone.utc)  # 11 Jan 11:30 IST: 27 h do not fit before 12 Jan 06:30
+        self.assertEqual(self.make(late)[2]["publish_at"], "2027-01-13T01:00:00Z")
+
+    def flip(self, hours, privacy="unlisted", fail=None):
+        rec = {"status": "uploaded", "video_id": "V1", "title": "t", "publish_at": "2027-01-12T01:00:00Z",
+               "unlisted_at": autopost._iso(self.UP)}
+        state, sent, reads = {"myth": {"2027-01-12": rec}}, [], []
+
+        def read(home, vid):
+            reads.append(vid)
+            if fail:
+                raise fail
+            return {"privacyStatus": privacy}
+
+        yt = types.SimpleNamespace(read_status=read, set_schedule=lambda home, vid, pub, **kw: sent.append((vid, autopost._iso(pub), kw)))
+        for h in (hours, hours, hours + 0.1):  # the task runs every minute
+            autopost._myth_public_step(state, {"mythology": self.M}, Path("h"), lambda m: None,
+                                       self.UP + autopost.timedelta(hours=h), yt)
+        return rec, sent, reads, state
+
+    def test_scheduled_once_after_the_unlisted_hours(self):
+        self.assertEqual(self.flip(26)[1:3], ([], []))
+        rec, sent, reads, state = self.flip(28)
+        self.assertEqual(sent, [("V1", "2027-01-12T01:00:00Z", {"synthetic": True})])
+        self.assertTrue(rec["scheduled"])
+        self.assertEqual(len(state["bot_events"]), 1)
+
+    def test_laptop_off_past_its_morning_goes_to_the_next_one(self):
+        self.assertEqual(self.flip(60)[1][0][1], "2027-01-13T01:00:00Z")
+
+    def test_a_video_the_user_changed_or_deleted_is_left_alone(self):
+        for privacy in ("public", "private"):
+            self.assertEqual(self.flip(28, privacy)[1], [])
+        rec, sent, _, _ = self.flip(28, fail=IndexError())
+        self.assertEqual((rec["status"], sent), ("deleted", []))
+
+    def test_an_error_is_tried_again_after_30_minutes_not_every_minute(self):
+        rec, sent, reads, _ = self.flip(28, fail=OSError("no internet"))
+        self.assertEqual((sent, len(reads), rec["status"]), ([], 1, "uploaded"))

@@ -2437,6 +2437,8 @@ def _myth_step(state: dict, config: dict, now: datetime, home: Path, log, spawn=
 
 def myth_day(m: dict, d) -> bool:
     """User (3 Dec): daily up to 5 Dec, then every other day: {"every_days": 2, "every_from": "2026-12-05"}."""
+    if m.get("not_before") and d < date.fromisoformat(m["not_before"]):  # user (2 Jan): no uploads for 7 days
+        return False
     every, start = m.get("every_days") or 1, m.get("every_from")
     return every <= 1 or not start or d < date.fromisoformat(start) or (d - date.fromisoformat(start)).days % every == 0
 
@@ -2484,6 +2486,39 @@ def myth_thumb_prompt(title: str, scene: str = "", text: str = "") -> str:
             f"devotional art with a divine glow: a dramatic close-up of the deity of this story ({story}), true to "
             f"traditional iconography, reverent. {FONT} across the top, "
             f"spelled exactly: '{question.strip()}'. High contrast and eye-catching. No other text.")
+
+
+def _myth_public_step(state: dict, config: dict, home: Path, log, now: datetime, yt=autopost_youtube) -> None:
+    """User (2 Jan): a mythology Short stays unlisted for `unlisted_hours` (24 h and a few more) after its upload, then
+    it is scheduled for its day at time_ist."""
+    hours = timedelta(hours=(config.get("mythology") or {}).get("unlisted_hours") or 0)
+    for day, rec in (state.get("myth") or {}).items():
+        if rec.get("status") != "uploaded" or not rec.get("unlisted_at") or rec.get("scheduled"):
+            continue
+        if now - _parse(rec["unlisted_at"]) < hours or now < _parse(rec.get("schedule_retry") or rec["unlisted_at"]):
+            continue
+        rec["schedule_retry"] = _iso(now + timedelta(minutes=30))  # an update costs quota: never every minute
+        try:
+            if yt.read_status(home / "mythology", rec["video_id"]).get("privacyStatus") != "unlisted":
+                rec["scheduled"] = "by hand"  # the user made it public or private: theirs to decide
+                log(f"Mythology Short for {day}: no longer unlisted, left as it is")
+                continue
+            pub = _parse(rec["publish_at"])
+            while pub - now < timedelta(minutes=30):  # the laptop was off: the next morning
+                pub += timedelta(days=1)  # ponytail: the gap to the next Short gets a day shorter
+            yt.set_schedule(home / "mythology", rec["video_id"], pub, synthetic=True)
+        except IndexError:  # not on YouTube any more: the user deleted it
+            rec["status"] = "deleted"
+            log(f"Mythology Short for {day}: deleted on YouTube, not scheduled")
+            continue
+        except Exception as e:
+            log(f"Mythology Short for {day} could not be scheduled, tried again in 30 min: {e!r}")
+            continue
+        rec.update(scheduled=_iso(now), publish_at=_iso(pub))
+        log(f"Mythology Short for {day}: scheduled")
+        state.setdefault("bot_events", []).append({"kind": "myth", "text": (
+            f"🕉 Mythology Short scheduled: {rec.get('title', '')}, public {pub.astimezone(IST):%d %b %H:%M} IST "
+            f"https://youtu.be/{rec['video_id']}")})
 
 
 def _myth_thumb_step(state: dict, config: dict, home: Path, data: Path, log, studio=None, gem=autopost_gemini,
@@ -2739,18 +2774,26 @@ def _cmd_myth(home: Path = HOME, data: Path = DATA, myth=None, yt=autopost_youtu
         m = config.get("mythology") or {}
         h, mi = (int(x) for x in m.get("time_ist", "19:00").split(":"))
         pub = datetime(target.year, target.month, target.day, h, mi, tzinfo=IST)
-        if pub - (now + timedelta(seconds=time.monotonic() - began)) < timedelta(minutes=30):  # took too long for its day: the next day
+        hidden = timedelta(hours=m.get("unlisted_hours") or 0)  # user (2 Jan): unlisted first, scheduled later
+        while pub - (now + timedelta(seconds=time.monotonic() - began)) < hidden + timedelta(minutes=30):  # too late for its day: the next day
             pub += timedelta(days=1)
         if not m.get("enabled"):  # sample: stays private until the user approves it
             pub = None
+        hidden = hidden if pub else None
         tags = [t.lstrip("#") for t in out.get("tags", []) if t.strip("#")]
         desc = myth_description(out["title"], out.get("description", ""), tags)
-        vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, pub, myth_yt_tags(tags),
-                        category="24", language="en", audio_language="hi", synthetic=True)
+        vid = yt.upload(home / "mythology", out["video"], myth_title(out["title"], tags), desc, None if hidden else pub,
+                        myth_yt_tags(tags), category="24", language="en", audio_language="hi", synthetic=True,
+                        **({"privacy": "unlisted"} if hidden else {}))
         Path(out["video"]).unlink(missing_ok=True)  # YouTube has it now: free D:
         status = {"status": "uploaded", "video_id": vid, "title": out["title"], "publish_at": _iso(pub) if pub else "",
                   "thumb_text": out.get("thumb_text", ""), "thumb_scene": out.get("thumb_scene", "")}
-        msg = (f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
+        if hidden:
+            status["unlisted_at"] = _iso(datetime.now(UTC))
+        msg = (f"🕉 Mythology Short uploaded as UNLISTED: {out['title']} https://youtu.be/{vid} Watch it now. It is scheduled by "
+               f"itself after {m['unlisted_hours']} hours, for {pub.astimezone(IST):%d %b %H:%M} IST. Don't like it? Delete it on YouTube."
+               if hidden else
+               f"🕉 Mythology Short scheduled: {out['title']}, public {pub.astimezone(IST):%d %b %H:%M} IST https://youtu.be/{vid}"
                if pub else f"🕉 Mythology SAMPLE (private, only you can see it): {out['title']} https://youtu.be/{vid}"
                            " Watch it, then tell Claude 'approve mythology' to start daily posts.")
     except Exception as e:
@@ -3175,6 +3218,7 @@ def run(now: datetime | None = None, youtube=autopost_youtube, instagram=autopos
                 log(f"Bot clips-ready check failed: {e!r}")
         try:
             _myth_step(state, config, now, home, log)
+            _myth_public_step(state, config, home, log, now, youtube)
             _myth_thumb_step(state, config, home, data, log)
         except Exception as e:
             log(f"Mythology step failed: {e!r}")
